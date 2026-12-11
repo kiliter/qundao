@@ -54,8 +54,16 @@ struct SummaryBrowser: View {
   var body: some View {
     let threads = self.threads
     VStack(spacing: 0) {
-      ConversationBrowser(rows: rows(threads), selection: $selection, search: $search,
-                          emptyTitle: onlyRelated ? "暂无相关摘要" : "暂无群聊摘要", compact: compact) { id in
+      ConversationBrowser(
+        rows: rows(threads),
+        selection: $selection,
+        search: $search,
+        emptyTitle: onlyRelated ? "暂无相关摘要" : "暂无群聊摘要",
+        compact: compact,
+        rowContextMenu: { row in
+          AnyView(summaryRowContextMenu(for: row, threads: threads))
+        }
+      ) { id in
         if let thread = threads.first(where: { $0.id == id }) {
           SummaryConversation(thread: thread, compact: compact).id(id)
         }
@@ -63,6 +71,39 @@ struct SummaryBrowser: View {
       Divider()
       GroupReadSyncStatus(compact: compact)
     }.task(id: store.preferences.accountID) { await store.refreshGroupStates() }
+  }
+
+  @ViewBuilder
+  private func summaryRowContextMenu(for row: ConversationRow, threads: [SummaryThread]) -> some View {
+    if let thread = threads.first(where: { $0.id == row.id }),
+       let latest = thread.digests.first {
+      let seed = store.memoSeed(for: latest)
+      if let linked = store.remindersStore.linkedReminder(forWeChatRecordID: seed.recordID) {
+        Button("✓ 查看最新摘要关联的备忘") {
+          store.inspectReminder(linked.id)
+        }
+      } else {
+        Button("＋ 将本群最新摘要加入今日备忘") {
+          Task { await store.addWeChatMemo(seed, duePreset: .today) }
+        }
+        Menu("指定时间加入备忘") {
+          ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
+            Button(preset.displayName) {
+              Task { await store.addWeChatMemo(seed, duePreset: preset) }
+            }
+          }
+        }
+      }
+      Divider()
+      let hasUnread = thread.digests.contains { $0.attentionReadAt == nil }
+      Button("本群摘要全部标记已阅") {
+        store.readSummaries(thread.digests)
+      }
+      .disabled(!hasUnread)
+      Button("复制最新摘要内容") {
+        P5Clipboard.copy(latest.text)
+      }
+    }
   }
 }
 
@@ -103,12 +144,16 @@ private struct SummaryConversation: View {
 }
 
 struct ChatTranscript: View {
+  @Environment(AppStore.self) private var store
   let messages: [Message]
   let selfID: String
   var highlightedID: String? = nil
   var highlightedIDs: Set<String> = []
   var startAtLatest = false
   var compact = false
+  var groupName: String? = nil
+  var onBeforeInspect: (() -> Void)? = nil
+
   var body: some View {
     ScrollViewReader { proxy in
       ScrollView {
@@ -120,12 +165,24 @@ struct ChatTranscript: View {
           ForEach(messages, id: \.key) { message in
             let mine = !selfID.isEmpty && message.senderID == selfID
             let highlighted = message.id == highlightedID || highlightedIDs.contains(message.id)
+            let msgSeed = store.memoSeed(forSingleMessage: message, groupName: groupName)
+            let linkedMemo = store.remindersStore.linkedReminder(forWeChatRecordID: msgSeed.recordID)
             HStack(alignment: .top, spacing: 9) {
               if mine { Spacer(minLength: compact ? 0 : 45) }
               if !mine { GroupAvatar(name: message.sender.isEmpty ? "群" : message.sender, size: compact ? 20 : 28) }
               VStack(alignment: mine ? .trailing : .leading, spacing: 6) {
-                Text("\(message.sender) · \(message.date.formatted(date: .abbreviated, time: .shortened))")
-                  .font(.system(size: 10)).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                  Text("\(message.sender) · \(message.date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                  if linkedMemo != nil {
+                    Text("✓ 已入备忘")
+                      .font(.system(size: 9, weight: .heavy))
+                      .foregroundStyle(Color(red: 0.114, green: 0.514, blue: 0.282))
+                      .padding(.horizontal, 5)
+                      .padding(.vertical, 1)
+                      .background(Color(red: 0.902, green: 0.957, blue: 0.925))
+                  }
+                }
                 Text(message.text.isEmpty ? "[非文字消息]" : message.text)
                   .font(.system(size: compact ? 12 : 13)).lineSpacing(4).textSelection(.enabled)
                   .padding(.horizontal, 13).padding(.vertical, 10)
@@ -134,6 +191,46 @@ struct ChatTranscript: View {
                   .overlay(Rectangle()
                     .stroke(highlighted ? P5.red : P5.ink.opacity(0.2), lineWidth: highlighted ? 2 : 1))
                   .background((mine ? P5.red : P5.ink.opacity(0.12)).offset(x: 3, y: 3))
+              }
+              .contextMenu {
+                if let linkedMemo {
+                  Button("✓ 查看此条消息关联的备忘") {
+                    onBeforeInspect?()
+                    store.inspectReminder(linkedMemo.id)
+                  }
+                  Menu("快速改期此条消息备忘") {
+                    ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09]) { preset in
+                      Button(preset.displayName) {
+                        Task { await store.remindersStore.applyDuePreset(preset, to: linkedMemo.id) }
+                      }
+                    }
+                    Divider()
+                    Button("清除提醒日期") {
+                      Task { await store.remindersStore.applyDuePreset(.noDate, to: linkedMemo.id) }
+                    }
+                  }
+                } else {
+                  Button("＋ 将此条消息加入今日备忘（默认今天）") {
+                    Task { await store.addWeChatMemo(msgSeed, duePreset: .today) }
+                  }
+                  Button("📅 明早 09:00 提醒此条消息") {
+                    Task { await store.addWeChatMemo(msgSeed, duePreset: .tomorrow09) }
+                  }
+                  Menu("更多提醒时间加入备忘") {
+                    ForEach([ReminderDuePreset.today18, .friday18, .nextMonday09, .noDate]) { preset in
+                      Button(preset.displayName) {
+                        Task { await store.addWeChatMemo(msgSeed, duePreset: preset) }
+                      }
+                    }
+                  }
+                }
+                Divider()
+                Button("复制此条消息原文") {
+                  P5Clipboard.copy(message.text)
+                }
+                Button("复制发送人与消息") {
+                  P5Clipboard.copy("\(message.sender)：\(message.text)")
+                }
               }
               if !mine { Spacer(minLength: compact ? 0 : 45) }
               if mine { GroupAvatar(name: "我", size: compact ? 20 : 28) }

@@ -1,0 +1,3845 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>群岛 · Apple Mail 邮件待办 & 提醒事项管理 P5 高保真原型</title>
+<style>
+:root {
+  --red: #e60012;
+  --red-dark: #b8000e;
+  --red-soft: #fde8ea;
+  --ink: #111112;
+  --paper: #f3f1eb;
+  --paper-deep: #e8e5dd;
+  --white: #ffffff;
+  --muted: #706f6a;
+  --line: #d6d3cb;
+  --warn: #ffb800;
+  --green: #1d8348;
+  --green-soft: #e6f4ec;
+  --blue: #0b6bcb;
+  --blue-soft: #e7f1fb;
+  --snap: cubic-bezier(.7, 0, .2, 1);
+  --pop: cubic-bezier(.3, 1.5, .5, 1);
+  --body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  --display: "Hiragino Sans GB", "PingFang SC", sans-serif;
+  --num: "Helvetica Neue", Arial, sans-serif;
+  --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body, h1, h2, h3, h4, p { margin: 0; }
+button, input, select, textarea { font: inherit; border-radius: 0; }
+button { cursor: pointer; border: 0; color: inherit; background: none; }
+button:disabled { cursor: default; opacity: .38; pointer-events: none; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+body {
+  font: 12.5px/1.5 var(--body);
+  color: var(--ink);
+  background:
+    radial-gradient(900px 540px at 16% 88%, #4d0912 0, transparent 62%),
+    radial-gradient(900px 540px at 86% 16%, #232b36 0, transparent 60%),
+    #1b1c20;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 50px 24px 18px;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(126deg, transparent 0 48px, rgba(255,255,255,.022) 48px 49px);
+}
+
+/* ==================== 顶部 macOS 菜单栏 & P5 动态刘海 ==================== */
+.menubar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 18px;
+  color: #f2f2f2;
+  font-size: 12.5px;
+  background: rgba(8, 8, 10, .58);
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
+  z-index: 40;
+  user-select: none;
+}
+.menubar .apple { font-weight: 900; font-size: 14px; }
+.menubar .app-active { font-weight: 700; }
+.menubar .menu-right { margin-left: auto; display: flex; align-items: center; gap: 14px; font-size: 12px; color: #ddd; }
+.menubar .menu-pill {
+  background: rgba(255,255,255,.12);
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  border: 1px solid rgba(255,255,255,.16);
+}
+.menubar .menu-pill:hover { background: var(--red); border-color: var(--red); color: #fff; }
+
+.island {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  background: #050505;
+  color: #f7f5f0;
+  width: var(--iw, 336px);
+  height: var(--ih, 36px);
+  border-radius: 0 0 var(--ir, 14px) var(--ir, 14px);
+  overflow: hidden;
+  transition: width .34s var(--snap), height .34s var(--snap), border-radius .28s;
+  border: 1px solid rgba(255,255,255,.1);
+  border-top: 0;
+}
+.island.open {
+  box-shadow: 0 24px 70px rgba(0,0,0,.72), 0 0 0 1px rgba(230,0,18,.35);
+}
+.island-bar {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.wing {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  min-width: 0;
+}
+.cam-hole {
+  width: 136px;
+  height: 22px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.cam-lens {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #243b55 0%, #0a0f18 60%, #050505 100%);
+  border: 1px solid #1e222a;
+}
+.btag {
+  font: 900 10.5px/1 var(--body);
+  background: var(--red);
+  color: #fff;
+  padding: 3px 7px;
+  transform: skewX(-14deg);
+  letter-spacing: .4px;
+}
+.btag span { display: inline-block; transform: skewX(14deg); }
+.bnum {
+  font: 900 italic 13px/1 var(--num);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.bnum.zero { color: #666; }
+.btodo-chip {
+  font: 900 10.5px/1 var(--body);
+  background: #f7f5f0;
+  color: #0a0a0a;
+  padding: 2.5px 6px;
+  transform: skewX(-12deg);
+  box-shadow: 2px 2px 0 var(--red);
+  font-variant-numeric: tabular-nums;
+}
+.btodo-chip span { display: inline-block; transform: skewX(12deg); }
+.btodo-chip.zero { background: #222; color: #777; box-shadow: none; }
+
+.island-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s;
+}
+.island.open .island-panel {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: .08s;
+}
+.ip-bg { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.ip-bg .slash {
+  position: absolute; right: -55px; top: -28px; width: 280px; height: 136px;
+  background: var(--red); transform: rotate(-14deg);
+  clip-path: polygon(18% 0, 100% 0, 100% 100%, 0 72%);
+}
+.ip-bg .dots {
+  position: absolute; inset: 0;
+  background: radial-gradient(circle, rgba(255,255,255,.07) 1.1px, transparent 1.4px) 0 0/8px 8px;
+}
+.ip-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 8px 14px 8px;
+  gap: 8px;
+}
+.ip-ransom { display: flex; align-items: flex-end; gap: 2px; }
+.ip-ransom i { font-style: normal; font-weight: 900; display: inline-block; line-height: 1; padding: 3px 4px; }
+.ip-ransom i:nth-child(1) { background: #fff; color: #000; font-size: 17px; transform: rotate(-5deg); }
+.ip-ransom i:nth-child(2) { background: #000; color: #fff; font-size: 14px; transform: rotate(4deg); outline: 1.5px solid #fff; }
+.ip-ransom i:nth-child(3) { background: var(--red); color: #fff; font-size: 18px; transform: rotate(-3deg); }
+.ip-ransom i:nth-child(4) { background: #fff; color: var(--red); font-size: 15px; transform: rotate(6deg); }
+
+.ip-star {
+  position: relative; width: 36px; height: 36px; display: grid; place-items: center; flex: none;
+}
+.ip-star svg { position: absolute; inset: 0; width: 36px; height: 36px; stroke-width: 1.5; }
+.ip-star b { position: relative; font: 900 italic 15px/1 var(--num); color: #fff; text-shadow: 1px 1px 0 #000; }
+
+/* 刘海内的 待(n) 切换按钮 */
+.ip-todo-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #fff;
+  color: #000;
+  font: 900 11.5px/1 var(--body);
+  padding: 5px 10px;
+  transform: skewX(-10deg);
+  box-shadow: 3px 3px 0 #000;
+  border: 1.5px solid #000;
+  transition: transform .14s, background .14s, color .14s;
+}
+.ip-todo-toggle span { transform: skewX(10deg); display: inline-block; }
+.ip-todo-toggle:hover, .ip-todo-toggle.active {
+  background: #000;
+  color: #fff;
+  border-color: #fff;
+  box-shadow: 3px 3px 0 var(--red);
+}
+
+.ip-actions { margin-left: auto; display: flex; align-items: center; gap: 5px; z-index: 2; }
+.ip-ibtn {
+  height: 24px; padding: 0 8px; background: #000; color: #fff; font: 800 10.5px/1 var(--body);
+  border: 1px solid rgba(255,255,255,.24);
+  clip-path: polygon(10% 0, 100% 0, 90% 100%, 0 100%);
+}
+.ip-ibtn:hover, .ip-ibtn.on { background: #fff; color: #000; }
+
+.ip-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 8px;
+  border-bottom: 1px solid rgba(255,255,255,.12);
+}
+.ip-tab {
+  font: 800 11px/1 var(--body);
+  padding: 5px 10px;
+  color: #bbb;
+  background: #18181a;
+  clip-path: polygon(7px 0, 100% 0, calc(100% - 7px) 100%, 0 100%);
+}
+.ip-tab:hover { color: #fff; background: #27272a; }
+.ip-tab.on { background: var(--red); color: #fff; }
+.ip-tab small { font-family: var(--num); font-style: italic; margin-left: 4px; opacity: .92; }
+
+.ip-list {
+  position: relative;
+  max-height: min(430px, calc(100vh - 190px));
+  overflow-y: auto;
+  padding: 10px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 刘海卡片：邮件卡片 & 群聊卡片 & 待办速览 */
+.ncard {
+  position: relative;
+  color: #111;
+  padding: 11px 14px 11px 15px;
+  background: #f7f5f0;
+  border: 1.5px solid #000;
+  box-shadow: 4px 4px 0 var(--red);
+  transform: rotate(var(--rot, -.35deg));
+  transition: transform .18s var(--pop), opacity .24s;
+}
+.ncard.leaving {
+  animation: cardCutOut .34s var(--snap) forwards;
+  pointer-events: none;
+}
+@keyframes cardCutOut {
+  0% { opacity: 1; transform: translateX(0) rotate(0); }
+  100% { opacity: 0; transform: translateX(44px) skewX(-12deg); }
+}
+.ncard-stamp {
+  position: absolute;
+  right: 18px;
+  top: 46%;
+  font: 900 19px/1 var(--body);
+  color: var(--red);
+  border: 3px solid var(--red);
+  background: rgba(255,255,255,.94);
+  padding: 4px 9px;
+  transform: translateY(-50%) rotate(-13deg) scale(1.8);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.ncard.leaving .ncard-stamp {
+  animation: stampSlam .18s var(--pop) forwards;
+}
+@keyframes stampSlam {
+  to { transform: translateY(-50%) rotate(-13deg) scale(1); opacity: 1; }
+}
+.ncard:nth-child(even) { --rot: .35deg; }
+.ncard.mail-card {
+  border-left: 5px solid var(--red);
+}
+.ncard-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+.nbadge {
+  font: 900 9.5px/1 var(--body);
+  padding: 3px 6px;
+  background: #000;
+  color: #fff;
+  transform: skewX(-10deg);
+}
+.nbadge.red { background: var(--red); }
+.nbadge.cat { background: #fff; color: #000; border: 1px solid #000; }
+.ncard-sender {
+  font-weight: 800;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ncard-time {
+  margin-left: auto;
+  font: 700 italic 10.5px/1 var(--num);
+  color: #666;
+  flex: none;
+}
+.ncard-title {
+  font-weight: 900;
+  font-size: 12.5px;
+  line-height: 1.38;
+  margin-bottom: 4px;
+  color: #0d0d0e;
+}
+.ncard-summary {
+  font-size: 11.5px;
+  line-height: 1.52;
+  color: #333;
+}
+.ncard-todo-box {
+  margin-top: 7px;
+  padding: 6px 8px;
+  background: #fff;
+  border: 1px dashed #aaa;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+}
+.ncard-todo-box b { color: var(--red); flex: none; }
+.ncard-todo-meta {
+  margin-left: auto;
+  font-size: 10px;
+  color: #666;
+  white-space: nowrap;
+}
+.ncard-btns {
+  margin-top: 9px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(0,0,0,.1);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.nbtn {
+  font: 800 10.5px/1 var(--body);
+  padding: 6px 10px;
+  border: 1.5px solid #000;
+  background: #fff;
+  color: #111;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background .12s, color .12s, transform .1s;
+}
+.nbtn:hover { background: #000; color: #fff; }
+.nbtn.add {
+  background: var(--red);
+  border-color: #000;
+  color: #fff;
+  box-shadow: 2px 2px 0 #000;
+}
+.nbtn.add:hover { background: #000; color: #fff; box-shadow: 2px 2px 0 var(--red); }
+.nbtn.defer { background: #111; color: #fff; }
+.nbtn.defer:hover { background: #fff; color: #111; }
+.nbtn.ignore { border-color: #bbb; color: #666; background: transparent; }
+.nbtn.ignore:hover { border-color: #111; color: #111; background: #e7e4dc; }
+.nbtn.open-mail { margin-left: auto; border: 0; padding: 4px 6px; color: var(--blue); background: transparent; font-weight: 700; }
+.nbtn.open-mail:hover { text-decoration: underline; background: transparent; color: var(--red); }
+
+/* 刘海内的 待(n) 未完成待办紧凑行 */
+.ntodo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  background: #f7f5f0;
+  color: #111;
+  border: 1.5px solid #000;
+  box-shadow: 3px 3px 0 var(--red);
+}
+.ntodo-check {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--red);
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: #fff;
+}
+.ntodo-check:hover { background: var(--red-soft); }
+.ntodo-main { min-width: 0; flex: 1; }
+.ntodo-title { font-weight: 800; font-size: 11.8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ntodo-sub { display: flex; align-items: center; gap: 6px; font-size: 10px; color: #666; margin-top: 2px; }
+.ntodo-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+.ip-foot {
+  position: relative;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  font-size: 10.5px;
+  color: #aaa;
+  border-top: 1px solid #1f1f22;
+  background: rgba(0,0,0,.75);
+}
+.ip-foot button {
+  color: #fff;
+  font: 900 10.5px/1 var(--body);
+  background: var(--red);
+  padding: 5px 11px;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+}
+
+/* ==================== 群岛 P5 主窗口外壳 ==================== */
+.shell {
+  width: min(1340px, 100%);
+  height: min(850px, calc(100vh - 70px));
+  background: var(--paper);
+  display: grid;
+  grid-template-rows: 40px minmax(0, 1fr) 28px;
+  border: 1px solid rgba(255,255,255,.24);
+  border-radius: 12px 12px 4px 4px;
+  box-shadow: 0 28px 80px rgba(0,0,0,.55);
+  position: relative;
+  overflow: hidden;
+}
+.titlebar {
+  background: var(--ink);
+  color: #bbb;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  gap: 14px;
+  border-bottom: 1px solid rgba(255,255,255,.12);
+  user-select: none;
+}
+.traffic { display: flex; gap: 7px; }
+.traffic i { width: 10px; height: 10px; border-radius: 50%; background: #ff5f57; display: block; }
+.traffic i:nth-child(2) { background: #febc2e; }
+.traffic i:nth-child(3) { background: #28c840; }
+.window-name { font-size: 11px; letter-spacing: 2.5px; color: #e2e2e2; font-weight: 700; }
+.titlebar-badges { margin-left: auto; display: flex; align-items: center; gap: 12px; font-size: 11px; }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; background: #1d1d20; color: #ddd; border: 1px solid #343438;
+}
+.live-dot { width: 6px; height: 6px; border-radius: 50%; background: #4cd964; }
+.live-dot.warn { background: var(--warn); }
+
+.appbody {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  min-height: 0;
+}
+
+/* 左侧主导航 */
+.sidebar {
+  background: var(--ink);
+  color: var(--white);
+  display: flex;
+  flex-direction: column;
+  border-right: 5px solid var(--red);
+  min-height: 0;
+  overflow-y: auto;
+}
+.brand {
+  padding: 22px 20px 20px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.brand-star { width: 28px; height: 32px; color: var(--red); fill: currentColor; stroke: none; transform: rotate(-12deg); }
+.brand strong { font-family: var(--display); font-size: 25px; letter-spacing: 3px; font-weight: 900; display: block; line-height: 1; transform: rotate(-3deg); }
+.brand small { font-size: 9px; letter-spacing: 2px; color: #999; display: block; margin-top: 6px; }
+.nav-group-label {
+  font-size: 9.5px;
+  color: #777;
+  letter-spacing: 2.5px;
+  margin: 6px 20px 8px;
+}
+.nav-list { display: flex; flex-direction: column; gap: 5px; margin-bottom: 18px; }
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  color: #bbb;
+  text-align: left;
+  padding: 10px 16px 10px 20px;
+  font-weight: 700;
+  font-size: 12px;
+  isolation: isolate;
+  transition: color .14s, transform .16s;
+}
+.nav-item::before {
+  content: "";
+  position: absolute;
+  inset: 0 8px;
+  z-index: -1;
+  transform: skewX(-8deg);
+  background: transparent;
+  transition: background .14s, transform .18s;
+}
+.nav-item:hover { color: #fff; transform: translateX(2px); }
+.nav-item:hover::before { background: #262629; }
+.nav-item.active { color: var(--ink); font-weight: 900; }
+.nav-item.active::before {
+  background: var(--white);
+  transform: skewX(-8deg) rotate(-1.6deg);
+  box-shadow: 4px 4px 0 var(--red);
+}
+.nav-badges { margin-left: auto; display: flex; align-items: center; gap: 5px; }
+.nav-count {
+  font: 900 italic 13px/1 var(--num);
+  color: var(--red);
+}
+.nav-todo-pill {
+  font: 900 10px/1 var(--body);
+  padding: 2.5px 5px;
+  background: #2b2b2f;
+  color: #f3f1eb;
+  border: 1px solid #555;
+  transform: skewX(-8deg);
+}
+.nav-item.active .nav-todo-pill {
+  background: var(--ink);
+  color: #fff;
+  border-color: var(--ink);
+}
+.sidebar-foot {
+  margin-top: auto;
+  padding: 14px 18px 16px;
+  border-top: 1px solid #2c2c30;
+  font-size: 10.5px;
+  color: #8c8c90;
+  line-height: 1.6;
+}
+.sidebar-foot strong { color: #e4e4e6; display: flex; align-items: center; gap: 6px; font-size: 11px; }
+
+/* 主工作区通用页头 */
+.workspace {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  position: relative;
+}
+.page-head {
+  position: relative;
+  flex: none;
+  padding: 18px 24px 16px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 2px solid var(--ink);
+  overflow: hidden;
+  isolation: isolate;
+}
+.page-head::after {
+  content: "";
+  position: absolute;
+  right: -24px;
+  top: -48px;
+  width: 170px;
+  height: 140px;
+  background: var(--red);
+  transform: rotate(-24deg);
+  z-index: -1;
+  clip-path: polygon(55% 0, 100% 0, 100% 100%, 0 100%);
+}
+.ransom { display: flex; gap: 3px; align-items: center; line-height: 1; }
+.ransom i {
+  font: 900 24px/1 var(--display);
+  font-style: normal;
+  background: var(--ink);
+  color: #fff;
+  padding: 4px 5px;
+  transform: rotate(-4deg);
+}
+.ransom i:nth-child(2n) {
+  transform: rotate(3.5deg) translateY(1px);
+  background: #fff;
+  color: var(--ink);
+  outline: 2px solid var(--ink);
+  font-size: 21px;
+}
+.ransom i:nth-child(3n) {
+  transform: rotate(-2.5deg) translateY(-1px);
+  background: var(--red);
+  color: #fff;
+}
+.ransom i:nth-child(4n) {
+  transform: rotate(4.5deg);
+  background: #fff;
+  color: var(--red);
+  outline: 2px solid var(--ink);
+  font-size: 23px;
+}
+.page-desc { font-size: 11px; color: var(--muted); margin-top: 8px; }
+.head-burst {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  transform: rotate(7deg);
+}
+.head-burst::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ink);
+  clip-path: polygon(50% 0,61% 21%,85% 9%,79% 35%,100% 43%,79% 56%,94% 82%,65% 76%,54% 100%,42% 78%,14% 92%,23% 64%,0 53%,23% 39%,7% 15%,37% 24%);
+}
+.head-burst b {
+  position: relative;
+  font: 900 italic 21px var(--num);
+  color: #fff;
+  transform: rotate(-7deg);
+}
+/* 需要关注页头专属：待(n) 精简徽章按钮 */
+.todo-summary-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  background: #fff;
+  border: 2px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--red);
+  font-weight: 900;
+  font-size: 13px;
+  transform: skewX(-8deg);
+  transition: background .14s, color .14s, transform .14s;
+}
+.todo-summary-trigger > * { transform: skewX(8deg); }
+.todo-summary-trigger:hover, .todo-summary-trigger.active {
+  background: var(--ink);
+  color: #fff;
+}
+.todo-summary-trigger small {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.todo-summary-trigger:hover small, .todo-summary-trigger.active small { color: #ccc; }
+
+.head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  z-index: 2;
+  flex-wrap: wrap;
+}
+
+/* 通用 P5 按钮与标签 */
+.btn {
+  border: 1.5px solid var(--ink);
+  background: #fff;
+  color: var(--ink);
+  padding: 7px 12px;
+  font-size: 11.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background .12s, color .12s, box-shadow .12s;
+}
+.btn svg { width: 14px; height: 14px; }
+.btn:hover { background: var(--ink); color: #fff; }
+.btn.primary {
+  background: var(--ink);
+  color: #fff;
+  box-shadow: 3px 3px 0 var(--red);
+}
+.btn.primary:hover {
+  background: var(--red);
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.btn.red {
+  background: var(--red);
+  color: #fff;
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.btn.red:hover { background: var(--ink); color: #fff; }
+.btn.sm { padding: 4px 9px; font-size: 11px; }
+.btn.ghost { border-color: var(--line); background: transparent; color: var(--muted); }
+.btn.ghost:hover { border-color: var(--ink); color: var(--ink); background: #fff; }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 800;
+  font-size: 10px;
+  padding: 3px 7px;
+  background: var(--ink);
+  color: #fff;
+  white-space: nowrap;
+}
+.tag.red { background: var(--red); transform: rotate(-2deg); }
+.tag.outline { background: #fff; color: var(--ink); border: 1px solid var(--ink); }
+.tag.blue { background: var(--blue-soft); color: var(--blue); border: 1px solid #b6d4f4; }
+.tag.green { background: var(--green-soft); color: var(--green); border: 1px solid #b7e1c7; }
+.tag.warn { background: #fff4d6; color: #8a5a00; border: 1px solid #f0cf7a; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255,255,255,.55);
+  flex: none;
+}
+
+/* ==================== 页面 1：需要关注（含 待(n) 多列表未完成待办 + 邮件 + 微信群） ==================== */
+.list-picker-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 20px;
+  background: #ebe8e0;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+.list-check-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  background: #fff;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  font-weight: 700;
+  user-select: none;
+}
+.list-check-pill.on {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: #fff;
+  box-shadow: 2px 2px 0 var(--red);
+}
+.list-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+.reader-layout {
+  display: grid;
+  grid-template-columns: 276px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+.left-pane {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid #c9c6be;
+  background: #eae7df;
+}
+.pane-search {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: #f6f4ef;
+}
+.pane-search input {
+  border: 0;
+  background: transparent;
+  width: 100%;
+  font-size: 12px;
+  color: var(--ink);
+}
+.thread-list {
+  overflow-y: auto;
+  flex: 1;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.thread-row {
+  width: 100%;
+  text-align: left;
+  position: relative;
+  padding: 11px 12px;
+  color: var(--ink);
+  isolation: isolate;
+  border: 1px solid transparent;
+}
+.thread-row::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: rgba(255,255,255,.55);
+  transition: background .12s;
+}
+.thread-row:hover::before { background: #fff; }
+.thread-row.selected { color: #fff; }
+.thread-row.selected::before {
+  background: var(--red);
+  box-shadow: 3px 3px 0 var(--ink);
+  clip-path: polygon(4px 0, 100% 0, calc(100% - 4px) 100%, 0 100%);
+}
+.thread-row.todo-special::before {
+  border: 1.5px solid var(--ink);
+  background: #fff;
+}
+.thread-row.todo-special.selected::before {
+  background: var(--ink);
+  box-shadow: 3px 3px 0 var(--red);
+}
+.t-top { display: flex; align-items: center; gap: 8px; }
+.t-avatar {
+  width: 28px; height: 28px; flex: none;
+  display: grid; place-items: center;
+  background: var(--ink); color: #fff;
+  font-weight: 900; font-size: 12px;
+  clip-path: polygon(8% 0, 100% 5%, 92% 100%, 0 92%);
+}
+.thread-row.selected .t-avatar { background: #fff; color: var(--red); }
+.t-name { font-weight: 800; font-size: 12.5px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t-time { font: 700 italic 10px var(--num); color: var(--muted); }
+.thread-row.selected .t-time { color: rgba(255,255,255,.82); }
+.t-preview {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 6px 24px 0 36px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.45;
+}
+.thread-row.selected .t-preview { color: rgba(255,255,255,.92); }
+.t-badge {
+  position: absolute;
+  right: 11px;
+  bottom: 11px;
+  padding: 1px 6px;
+  font: 900 italic 11px/1.3 var(--num);
+  background: var(--red);
+  color: #fff;
+  transform: skewX(-8deg);
+}
+.thread-row.selected .t-badge { background: #fff; color: var(--red); }
+
+.right-reading {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background-image: radial-gradient(rgba(0,0,0,.045) .75px, transparent .85px);
+  background-size: 7px 7px;
+}
+.reading-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(243,241,235,.88);
+}
+.reading-scroll {
+  overflow-y: auto;
+  flex: 1;
+  padding: 18px 24px 28px;
+}
+.p5-card {
+  position: relative;
+  padding: 18px 20px 15px;
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  box-shadow: 5px 5px 0 var(--ink);
+  margin-bottom: 18px;
+}
+.p5-card.accent { box-shadow: 5px 5px 0 var(--red); }
+.p5-card::before {
+  content: "";
+  width: 36px;
+  height: 7px;
+  background: var(--ink);
+  position: absolute;
+  top: -4px;
+  left: 20px;
+  transform: rotate(-3deg);
+}
+
+/* ==================== 页面 2：邮件待办（收纳箱 + 近 N 天 LLM 分类） ==================== */
+.mail-stats-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  background: #edeae2;
+  overflow-x: auto;
+}
+.cat-pill {
+  padding: 5px 11px;
+  font-size: 11.5px;
+  font-weight: 800;
+  background: #fff;
+  border: 1.5px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.cat-pill:hover { border-color: var(--ink); }
+.cat-pill.on {
+  background: var(--ink);
+  color: #fff;
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--red);
+}
+.cat-pill b {
+  font: 900 italic 11.5px var(--num);
+  color: var(--red);
+}
+.cat-pill.on b { color: #fff; }
+
+.scan-progress {
+  padding: 8px 20px;
+  background: #111;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+}
+.scan-bar {
+  flex: 1;
+  height: 6px;
+  background: #333;
+  transform: skewX(-20deg);
+  overflow: hidden;
+}
+.scan-bar i {
+  display: block;
+  height: 100%;
+  background: var(--red);
+  transition: width .2s linear;
+}
+
+.todo-extract-item {
+  border: 1.5px solid var(--ink);
+  background: #faf9f5;
+  padding: 12px 14px;
+  margin-top: 10px;
+  box-shadow: 3px 3px 0 var(--line);
+}
+.todo-extract-item.added {
+  border-color: var(--green);
+  background: #f3faf5;
+  box-shadow: 3px 3px 0 #b7e1c7;
+}
+.todo-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 150px 120px 140px;
+  gap: 8px;
+  margin-top: 8px;
+}
+.todo-form-grid input, .todo-form-grid select {
+  border: 1px solid #c6c3ba;
+  background: #fff;
+  padding: 5px 8px;
+  font-size: 11.5px;
+  width: 100%;
+}
+.mail-url-preview {
+  margin-top: 10px;
+  padding: 7px 10px;
+  background: #141416;
+  color: #e5e5e0;
+  font: 11px/1.5 var(--mono);
+  border-left: 3px solid var(--red);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mail-url-preview code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ==================== 页面 3：待办事项管理（参考 github-kanban RemindersApp 三栏工作台） ==================== */
+.rm-workspace {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr) 316px;
+  min-height: 0;
+  flex: 1;
+}
+.rm-workspace.no-inspector {
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+/* 左栏：同步状态 + 2x3 智能视图 Bento + 我的列表 */
+.rm-sidebar {
+  background: #eae7df;
+  border-right: 1px solid #c8c5bd;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.rm-sync-card {
+  margin: 10px 10px 6px;
+  padding: 7px 9px;
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.rm-sync-card small { display: block; font-size: 10px; color: var(--muted); }
+.rm-side-scroll {
+  overflow-y: auto;
+  flex: 1;
+  padding: 4px 10px 12px;
+}
+.rm-sec-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+  color: var(--muted);
+  margin: 10px 4px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.bento-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.bento-card {
+  padding: 8px 9px;
+  background: #fff;
+  border: 1.5px solid #c8c5bd;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color .12s, transform .12s, box-shadow .12s;
+}
+.bento-card:hover { border-color: var(--ink); }
+.bento-card.active {
+  background: var(--ink);
+  color: #fff;
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--red);
+}
+.bento-top { display: flex; align-items: center; justify-content: space-between; }
+.bento-icon {
+  width: 20px; height: 20px;
+  display: grid; place-items: center;
+  background: var(--paper-deep);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 900;
+}
+.bento-card.active .bento-icon { background: var(--red); color: #fff; }
+.bento-num { font: 900 italic 16px/1 var(--num); }
+.bento-label { font-size: 11px; font-weight: 800; color: var(--muted); }
+.bento-card.active .bento-label { color: #eee; }
+
+.cal-source-label {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #888;
+  margin: 8px 4px 4px;
+}
+.cal-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  margin-bottom: 3px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+.cal-row:hover { background: rgba(255,255,255,.7); border-color: var(--line); }
+.cal-row.active {
+  background: var(--red);
+  color: #fff;
+  border-color: var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.cal-watch-star {
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  opacity: .55;
+  title: "纳入需要关注 待(n)";
+}
+.cal-watch-star.on { opacity: 1; color: var(--red); font-weight: 900; }
+.cal-row.active .cal-watch-star.on { color: #fff; }
+.cal-count {
+  margin-left: auto;
+  font: 800 italic 11px var(--num);
+  padding: 1px 6px;
+  background: rgba(0,0,0,.07);
+}
+.cal-row.active .cal-count { background: rgba(0,0,0,.28); color: #fff; }
+
+/* 中栏：工具栏 + Quick Capture 极速新建栏 + 三段列表 */
+.rm-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--paper);
+}
+.rm-toolbar {
+  height: 46px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255,255,255,.65);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.rm-toolbar-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.rm-toolbar-title strong { font-size: 13.5px; font-weight: 900; display: flex; align-items: center; gap: 6px; }
+.rm-toolbar-title small { font-size: 10.5px; color: var(--muted); }
+.rm-toolbar-controls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rm-toolbar-controls select, .rm-search-input {
+  height: 27px;
+  border: 1px solid #c6c3ba;
+  background: #fff;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.rm-search-input { width: 145px; }
+
+.quick-capture {
+  margin: 10px 14px 6px;
+  padding: 9px 12px;
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+  flex: none;
+}
+.qc-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.qc-plus {
+  width: 18px; height: 18px;
+  border: 1.5px solid var(--red);
+  color: var(--red);
+  display: grid; place-items: center;
+  font-weight: 900; font-size: 13px;
+  flex: none;
+}
+.qc-top input {
+  flex: 1;
+  border: 0;
+  font-size: 12.8px;
+  font-weight: 700;
+  background: transparent;
+  padding: 3px 0;
+}
+.qc-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+  padding-top: 7px;
+  padding-left: 26px;
+  border-top: 1px dashed var(--line);
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+.qc-meta select, .qc-meta input[type="date"], .qc-meta input[type="time"] {
+  border: 1px solid var(--line);
+  background: #faf9f5;
+  padding: 2px 6px;
+  font-size: 11px;
+  height: 24px;
+}
+.prio-seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  background: #f5f3ee;
+}
+.prio-seg button {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.prio-seg button.on {
+  background: var(--ink);
+  color: #fff;
+}
+
+.rm-list-scroll {
+  overflow-y: auto;
+  flex: 1;
+  padding: 6px 14px 36px;
+}
+.rm-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 2px 6px;
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--muted);
+  user-select: none;
+}
+.rm-group-head.danger { color: var(--red); }
+.rm-group-head span.cnt {
+  font: 800 italic 10.5px var(--num);
+  padding: 1px 6px;
+  background: #e3e0d8;
+  color: var(--ink);
+}
+
+.rm-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  margin-bottom: 6px;
+  background: #fff;
+  border: 1.5px solid #d2cfc7;
+  cursor: pointer;
+  transition: border-color .12s, box-shadow .12s, background .12s;
+}
+.rm-row:hover {
+  border-color: var(--ink);
+}
+.rm-row.selected {
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--red);
+  background: #fffdf9;
+}
+.rm-row.done { opacity: .68; background: #f8f7f3; }
+.rm-check {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 2px solid var(--list-color, var(--red));
+  margin-top: 2px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: #fff;
+}
+.rm-row.done .rm-check {
+  background: var(--list-color, var(--ink));
+  border-color: var(--list-color, var(--ink));
+  color: #fff;
+}
+.rm-body { flex: 1; min-width: 0; }
+.rm-title {
+  font-size: 12.8px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.rm-row.done .rm-title { text-decoration: line-through; color: var(--muted); }
+.rm-notes-preview {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.rm-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+}
+.rm-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1.5px 6px;
+  background: #efede6;
+  color: #555;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.rm-chip.overdue { background: var(--red-soft); color: var(--red); font-weight: 800; }
+.rm-chip.today { background: var(--blue-soft); color: var(--blue); font-weight: 800; }
+.rm-chip.urgent { background: var(--red); color: #fff; font-weight: 900; }
+.rm-chip.mail-link {
+  background: #111;
+  color: #fff;
+  cursor: pointer;
+}
+.rm-chip.mail-link:hover { background: var(--red); }
+.rm-prio-badge {
+  font: 900 11px/1 var(--mono);
+  padding: 2px 5px;
+  background: var(--red-soft);
+  color: var(--red);
+  flex: none;
+}
+.rm-hover-acts {
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+.rm-row:hover .rm-hover-acts { display: flex; }
+
+/* 右栏：312pt Inspector 详情检查器 */
+.rm-inspector {
+  background: #ece9e1;
+  border-left: 1px solid #c8c5bd;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.rmi-head {
+  height: 46px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(255,255,255,.5);
+}
+.rmi-scroll {
+  overflow-y: auto;
+  flex: 1;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rmi-card {
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  box-shadow: 3px 3px 0 #cfcbc2;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rmi-card h4 {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.rmi-title-input {
+  width: 100%;
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  font-size: 13px;
+  font-weight: 800;
+  background: #faf9f6;
+}
+.rmi-notes-input {
+  width: 100%;
+  min-height: 82px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  background: #faf9f6;
+}
+.rmi-url-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: #f5f3ed;
+  border: 1px solid var(--line);
+}
+.rmi-url-row { display: flex; gap: 5px; }
+.rmi-url-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #c6c3ba;
+  background: #fff;
+  padding: 4px 7px;
+  font: 11px var(--mono);
+}
+.rmi-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  min-height: 26px;
+}
+.rmi-field-row select, .rmi-field-row input[type="date"], .rmi-field-row input[type="time"] {
+  border: 1px solid #c6c3ba;
+  background: #faf9f6;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+.rmi-foot {
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  color: var(--green);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 设置页 */
+.settings-scroll {
+  overflow-y: auto;
+  flex: 1;
+  padding: 20px 26px 36px;
+}
+.settings-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  max-width: 1040px;
+}
+.setting-card {
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  box-shadow: 4px 4px 0 #cbc8bf;
+  padding: 18px 20px;
+}
+.setting-card.wide { grid-column: 1 / -1; }
+.setting-card h3 {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 900;
+  background: var(--ink);
+  color: #fff;
+  padding: 4px 9px;
+  transform: rotate(-1.5deg);
+  margin-bottom: 10px;
+}
+
+/* 底部状态栏 */
+.statusbar {
+  border-top: 1px solid #d5d2ca;
+  background: #e6e3dc;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  font-size: 10.5px;
+  color: #666;
+  user-select: none;
+}
+.statusbar .sep { width: 1px; height: 11px; background: #bbb; }
+
+/* 原邮件模拟弹窗 & 新建列表弹窗 */
+dialog {
+  padding: 0;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 10px 10px 0 var(--red);
+  width: min(660px, calc(100vw - 40px));
+  max-height: calc(100vh - 90px);
+}
+dialog::backdrop { background: rgba(10,10,12,.62); backdrop-filter: blur(3px); }
+.dlg-head {
+  padding: 16px 20px;
+  background: var(--ink);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dlg-body { padding: 18px 20px; overflow-y: auto; max-height: 62vh; }
+.dlg-foot {
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  background: #ebe8e0;
+}
+
+/* Toast & 新邮件横幅 Cut-in */
+.toast {
+  position: fixed;
+  bottom: 26px;
+  left: 50%;
+  transform: translate(-50%, 14px) rotate(-1.2deg);
+  z-index: 90;
+  padding: 9px 16px;
+  background: var(--ink);
+  color: #fff;
+  border: 1.5px solid #fff;
+  box-shadow: 5px 5px 0 var(--red);
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s, transform .18s;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0) rotate(-1.2deg); pointer-events: auto; }
+.toast button {
+  background: var(--red);
+  color: #fff;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.cutin {
+  position: fixed;
+  left: -8%;
+  right: -8%;
+  top: 170px;
+  height: 58px;
+  z-index: 85;
+  pointer-events: none;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--red);
+  transform: rotate(-5deg);
+  box-shadow: 0 0 0 5px #000, 0 0 0 8px #fff;
+}
+.cutin b {
+  font: 900 24px/1 var(--display);
+  color: #fff;
+  letter-spacing: 4px;
+  text-shadow: 3px 3px 0 #000;
+}
+.cutin.play { display: flex; animation: cutinAnim 1.35s var(--snap) forwards; }
+@keyframes cutinAnim {
+  0% { transform: translateX(-110%) rotate(-5deg); }
+  18%, 76% { transform: translateX(0) rotate(-5deg); }
+  100% { transform: translateX(110%) rotate(-5deg); }
+}
+
+/* 右下角原型演示控制台 */
+.demo-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 75;
+  background: #111113;
+  color: #f3f1eb;
+  border: 1.5px solid rgba(255,255,255,.22);
+  box-shadow: 5px 5px 0 var(--red);
+  padding: 10px 12px;
+  width: 286px;
+  font-size: 11.5px;
+}
+.demo-dock.folded { width: auto; padding: 7px 11px; }
+.demo-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-weight: 900;
+  font-size: 11.5px;
+}
+.demo-dock-body { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.demo-dock.folded .demo-dock-body { display: none; }
+.demo-btn {
+  width: 100%;
+  padding: 6px 9px;
+  background: #232327;
+  color: #fff;
+  border: 1px solid #3d3d44;
+  font-weight: 800;
+  font-size: 11px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.demo-btn:hover { background: var(--red); border-color: #fff; }
+.demo-btn.hot { background: var(--red); border-color: #fff; }
+.demo-btn.hot:hover { background: #fff; color: #000; }
+
+.empty-box {
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.empty-box strong {
+  font-size: 16px;
+  font-weight: 900;
+  background: var(--ink);
+  color: #fff;
+  padding: 4px 12px;
+  transform: rotate(-2deg);
+  box-shadow: 3px 3px 0 var(--red);
+}
+</style>
+</head>
+<body>
+
+<!-- ==================== 顶部 macOS 菜单栏 ==================== -->
+<div class="menubar">
+  <span class="apple"></span>
+  <span class="app-active">群岛</span>
+  <span>文件</span>
+  <span>编辑</span>
+  <span>邮件</span>
+  <span>待办</span>
+  <span>窗口</span>
+  <div class="menu-right">
+    <button class="menu-pill" id="menuToggleIsland">展开 / 收起刘海 (⇧⌘I)</button>
+    <button class="menu-pill" id="menuPushMail">＋ 模拟新邮件推入刘海</button>
+    <span>Apple Mail · 已连接</span>
+    <span>周四 19:56</span>
+  </div>
+</div>
+
+<!-- ==================== 顶部 P5 动态刘海（含新邮件三键操作 & 待(n)） ==================== -->
+<div class="island" id="island" aria-label="群岛刘海面板">
+  <div class="island-bar" id="islandBar" title="悬停展开 · 点击固定/收起">
+    <div class="wing" id="wingL"></div>
+    <div class="cam-hole"><i class="cam-lens"></i></div>
+    <div class="wing" id="wingR"></div>
+  </div>
+  <div class="island-panel">
+    <div class="ip-bg"><div class="dots"></div><div class="slash"></div></div>
+    <div class="ip-head">
+      <div class="ip-ransom" aria-label="需要关注"><i>需</i><i>要</i><i>关</i><i>注</i></div>
+      <div class="ip-star">
+        <svg viewBox="0 0 42 42"><polygon fill="#000" stroke="#fff" points="21,1 26,14 40,12 30,22 38,35 24,30 18,41 15,28 2,30 11,20 3,8 16,12"/></svg>
+        <b id="notchFocusTotal">0</b>
+      </div>
+      <button class="ip-todo-toggle" id="notchTodoBtn" title="点击在刘海中直接查看/勾选指定多个列表的未完成待办">
+        <span id="notchTodoLabel">待(0)</span>
+      </button>
+      <div class="ip-actions">
+        <button class="ip-ibtn" id="notchPinBtn" title="固定刘海">◆ 固定</button>
+        <button class="ip-ibtn" id="notchCloseBtn" title="收起刘海">▲ 收起</button>
+      </div>
+    </div>
+    <div class="ip-tabs" id="notchTabs"></div>
+    <div class="ip-list" id="notchList"></div>
+    <div class="ip-foot">
+      <span id="notchFootText">Apple Mail 实时监听中 · EventKit 双向同步</span>
+      <button id="notchOpenMainBtn">打开主窗口 ▶</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 群岛 P5 主窗口 ==================== -->
+<div class="shell">
+  <header class="titlebar">
+    <div class="traffic"><i></i><i></i><i></i></div>
+    <div class="window-name">群岛 / 微信群聊 · Apple Mail 邮件待办 · 本机提醒事项</div>
+    <div class="titlebar-badges">
+      <span class="status-pill"><i class="live-dot"></i>Apple Mail 实时读取中</span>
+      <span class="status-pill"><i class="live-dot"></i>EventKit 提醒事项已同步</span>
+      <span style="font-size:10.5px;color:#888">高保真可交互原型（合成数据）</span>
+    </div>
+  </header>
+
+  <div class="appbody">
+    <aside class="sidebar">
+      <div class="brand">
+        <svg class="brand-star" viewBox="0 0 32 32"><path d="m16 0 4 11 12 5-12 4-4 12-5-12L0 16l11-5Z"/></svg>
+        <div><strong>群岛</strong><small>微信 · 邮件 · 待办</small></div>
+      </div>
+      <div id="sidebarNav"></div>
+      <div class="sidebar-foot">
+        <strong><i class="live-dot"></i>双通道实时就绪</strong>
+        <div id="sidebarSummaryText" style="margin-top:5px"></div>
+      </div>
+    </aside>
+
+    <main class="workspace" id="workspace"></main>
+  </div>
+
+  <footer class="statusbar">
+    <span>Apple Mail: 收件箱 (2 个邮箱账号)</span>
+    <span class="sep"></span>
+    <span id="footerWatchInfo"></span>
+    <span class="sep"></span>
+    <span>邮件跳转协议: <code>message://%3CMessage-ID%3E</code></span>
+    <span style="margin-left:auto">点击刘海或主窗口任意操作均实时联动</span>
+  </footer>
+</div>
+
+<!-- 弹窗：模拟打开 Apple Mail 对应原邮件 / 新建提醒列表 -->
+<dialog id="modal"></dialog>
+
+<!-- Toast 提示（支持撤销） -->
+<div class="toast" id="toast"><span id="toastMsg"></span><button id="toastUndo" style="display:none">撤销</button></div>
+
+<!-- P5 新关注横幅插播 -->
+<div class="cutin" id="cutin"><b id="cutinText">新邮件待办！</b></div>
+
+<!-- 右下角演示控制台 -->
+<aside class="demo-dock" id="demoDock">
+  <div class="demo-dock-head">
+    <span>★ 原型交互验证台</span>
+    <button id="foldDockBtn" style="color:#aaa;font-size:11px">收起 ▾</button>
+  </div>
+  <div class="demo-dock-body">
+    <button class="demo-btn hot" id="demoPushMail"><span>✉️ 模拟收到新邮件 → 推入刘海</span><span>实测三键</span></button>
+    <button class="demo-btn" id="demoToggleNotch"><span>🏝️ 展开 / 收起顶部刘海</span><span>查看 待(n)</span></button>
+    <button class="demo-btn" id="demoScan7Days"><span>📥 模拟读取近 7 天邮件分类</span><span>LLM 批处理</span></button>
+    <button class="demo-btn" id="demoReset"><span>↺ 重置全部演示数据</span><span>恢复初始</span></button>
+    <div style="font-size:10.5px;color:#999;line-height:1.45;margin-top:2px">
+      提示：在刘海中点<b>添加到待办事项</b>会生成 <code>message://</code> 链接写入提醒列表并更新 <b>待(n)</b>；点<b>暂不处理</b>收纳到「邮件待办」页；点<b>忽略</b>直接归档。
+    </div>
+  </div>
+</aside>
+
+<script>
+'use strict';
+
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function buildMessageURL(messageId) {
+  const clean = String(messageId).trim().replace(/^<+|>+$/g, '');
+  return 'message://' + encodeURIComponent('<' + clean + '>');
+}
+
+/* ==================== 初始合成数据 ==================== */
+function createInitialState() {
+  const calendars = [
+    { id: 'cal-mail', title: '邮件待办', color: '#e60012', source: 'iCloud', isDefault: false, watchedInAttention: true },
+    { id: 'cal-work', title: '工作推进', color: '#0b6bcb', source: 'iCloud', isDefault: true,  watchedInAttention: true },
+    { id: 'cal-rel',  title: '版本上线', color: '#d97706', source: 'iCloud', isDefault: false, watchedInAttention: true },
+    { id: 'cal-life', title: '个人日常', color: '#1d8348', source: '我的 Mac', isDefault: false, watchedInAttention: false }
+  ];
+
+  const mails = [
+    {
+      id: 'm1',
+      messageId: '20261210.194201.budget@corp.example.com',
+      account: '工作邮箱 (iCloud)',
+      senderName: '周敏 (财务BP)',
+      senderEmail: 'zhoumin@corp.example.com',
+      time: '19:42',
+      daysAgo: 0,
+      subject: '【需周五前确认】2027 Q1 研发云资源预算核对表',
+      category: '需要处理',
+      summary: '财务已完成 Q1 云服务器与模型 API 预算初稿，需你在周五 18:00 前核对推理集群预留额度并邮件回复确认。',
+      body: '林工你好：\n\n附件为 2027 Q1 研发中心云资源与大模型推理预算明细表。\n其中 AI 摘要与邮件分类服务的月度 Token 预算按上月峰值 1.5 倍测算。\n\n烦请在本周五（12月12日）18:00 前确认表格第 3 页额度是否充足，并直接回复本邮件确认，以便下周一提交总裁办审批。\n\n谢谢！\n周敏',
+      notchStatus: 'in_notch', // 'in_notch' | 'deferred' | 'added' | 'ignored'
+      todos: [
+        {
+          id: 'mt-1',
+          title: '核对 2027 Q1 研发云资源预算表第 3 页并回复周敏',
+          detail: '核对 AI 推理集群与模型 API 月度预留额度，周五 18:00 前回复确认邮件。',
+          dueDate: '2026-12-12',
+          dueTime: '18:00',
+          priority: 'high',
+          calendarId: 'cal-mail',
+          addedReminderId: null
+        }
+      ]
+    },
+    {
+      id: 'm2',
+      messageId: '20261210.181533.sec-audit@sec.example.com',
+      account: '企业邮箱 (Exchange)',
+      senderName: '安全合规中心',
+      senderEmail: 'sec-audit@corp.example.com',
+      time: '18:15',
+      daysAgo: 0,
+      subject: '生产环境网关 TLS 证书续签与回归验证通知',
+      category: '需要处理',
+      summary: '网关泛域名证书将于下周二到期，需业务负责人在明天 16:00 前反馈各自客户端是否存在证书固定（SSL Pinning）。',
+      body: '各位研发负责人：\n\n生产环境 *.api.example.com 证书将于下周二到期，运维计划本周六凌晨切换新证书。\n请各客户端负责人在明天（12月11日）16:00 前排查并反馈是否存在硬编码证书指纹（SSL Pinning）情况。',
+      notchStatus: 'in_notch',
+      todos: [
+        {
+          id: 'mt-2',
+          title: '排查客户端是否存在 SSL Pinning 并反馈安全合规中心',
+          detail: '配合周六凌晨网关 TLS 证书切换，明晚 16:00 前确认群岛 macOS 客户端无证书固定影响。',
+          dueDate: '2026-12-11',
+          dueTime: '16:00',
+          priority: 'high',
+          calendarId: 'cal-mail',
+          addedReminderId: null
+        }
+      ]
+    },
+    {
+      id: 'm3',
+      messageId: '20261210.152010.arch@corp.example.com',
+      account: '企业邮箱 (Exchange)',
+      senderName: '陈工 (架构组)',
+      senderEmail: 'chengong@corp.example.com',
+      time: '15:20',
+      daysAgo: 0,
+      subject: '客户端本地 SQLite 索引升级评审纪要 & 待补充压测报告',
+      category: '待回复',
+      summary: '你在刘海点了「暂不处理」收纳至此：需在下周三前补充 10 万条消息下的分页耗时对比数据。',
+      body: '今天下午的本地存储评审结论已整理如上。\n@林工 麻烦在下周三前补充一份 10 万条消息规模下 WAL 模式的分页查询基准耗时，附在回复里即可。',
+      notchStatus: 'deferred',
+      todos: [
+        {
+          id: 'mt-3',
+          title: '补充 10 万条消息 SQLite 分页压测数据并回复陈工',
+          detail: '整理 WAL 模式下分页读取基准耗时对比，回复架构组评审纪要邮件。',
+          dueDate: '2026-12-16',
+          dueTime: '17:00',
+          priority: 'medium',
+          calendarId: 'cal-mail',
+          addedReminderId: null
+        }
+      ]
+    },
+    {
+      id: 'm4',
+      messageId: '20261209.110500.contract@partner.example.com',
+      account: '工作邮箱 (iCloud)',
+      senderName: '法务部 · 合同流转',
+      senderEmail: 'legal@corp.example.com',
+      time: '昨天 11:05',
+      daysAgo: 1,
+      subject: '年度第三方接口服务保密协议（NDA）法务审核意见',
+      category: '需要处理',
+      summary: '法务已批注 NDA 第 7 条数据留存条款，需核对后重新上传盖章件（已转入提醒事项）。',
+      body: '林工：\n你提交的第三方模型接口保密协议已完成法务初审，请确认附件第 7 条关于「不留存训练数据 store:false」的表述是否与实际接口一致，确认后推进签章。',
+      notchStatus: 'added',
+      todos: [
+        {
+          id: 'mt-4',
+          title: '确认模型接口 NDA 第 7 条 store:false 条款并推进签章',
+          detail: '核对法务批注的数据零留存条款，确认后回传签章流程。',
+          dueDate: '2026-12-10',
+          dueTime: '20:30',
+          priority: 'high',
+          calendarId: 'cal-mail',
+          addedReminderId: 'r1'
+        }
+      ]
+    },
+    {
+      id: 'm5',
+      messageId: '20261209.093012.invoice@travel.example.com',
+      account: '工作邮箱 (iCloud)',
+      senderName: '商旅电子发票服务',
+      senderEmail: 'invoice@travel.example.com',
+      time: '昨天 09:30',
+      daysAgo: 1,
+      subject: '您的差旅住宿电子发票已开具（金额 ¥688.00）',
+      category: '账单报销',
+      summary: '杭州出差住宿电子普通发票已生成 PDF，可在本月报销截止前归集提交。',
+      body: '尊敬的旅客，您于 12 月 6 日入住产生的增值税电子普通发票（¥688.00）已开具，请下载附件报销。',
+      notchStatus: 'deferred',
+      todos: [
+        {
+          id: 'mt-5',
+          title: '下载杭州差旅住宿发票（¥688）并提交 12 月报销单',
+          detail: '商旅电子发票在邮件附件中，月底前录入财务系统。',
+          dueDate: '2026-12-25',
+          dueTime: '17:30',
+          priority: 'low',
+          calendarId: 'cal-mail',
+          addedReminderId: null
+        }
+      ]
+    },
+    {
+      id: 'm6',
+      messageId: '20261208.140000.newsletter@devweekly.example.com',
+      account: '工作邮箱 (iCloud)',
+      senderName: 'Swift Weekly Digest',
+      senderEmail: 'digest@devweekly.example.com',
+      time: '12/08 14:00',
+      daysAgo: 2,
+      subject: 'Swift Weekly #214: Swift 6 Concurrency & macOS AppKit Tips',
+      category: '订阅推广',
+      summary: '技术周刊订阅推送，无个人待办事项。',
+      body: 'This week in Swift: exploring nonisolated async functions and NSHostingView layout optimizations...',
+      notchStatus: 'ignored',
+      todos: []
+    }
+  ];
+
+  const reminders = [
+    {
+      id: 'r1',
+      calendarId: 'cal-mail',
+      title: '确认模型接口 NDA 第 7 条 store:false 条款并推进签章',
+      notes: '【邮件待办总结】核对法务批注的数据零留存条款，确认后回传签章流程。\n发件人：法务部 · 合同流转 <legal@corp.example.com>\n原主题：年度第三方接口服务保密协议（NDA）法务审核意见\n原邮件：' + buildMessageURL('20261209.110500.contract@partner.example.com'),
+      urlString: buildMessageURL('20261209.110500.contract@partner.example.com'),
+      mailId: 'm4',
+      dueDate: '2026-12-10',
+      hasTime: true,
+      dueTime: '20:30',
+      isOverdue: false,
+      isToday: true,
+      isUrgent: true,
+      recurrence: '永不',
+      earlyReminder: '提前 15 分钟',
+      priority: 'high',
+      isCompleted: false,
+      createdAt: '2026-12-09 11:08'
+    },
+    {
+      id: 'r2',
+      calendarId: 'cal-work',
+      title: '补充签字接口鉴权流程图并发到产品研发群',
+      notes: '明天 10:00 接口评审使用，需包含异常回调分支。',
+      urlString: '',
+      mailId: null,
+      dueDate: '2026-12-10',
+      hasTime: true,
+      dueTime: '17:00',
+      isOverdue: true,
+      isToday: true,
+      isUrgent: false,
+      recurrence: '永不',
+      earlyReminder: '提前 30 分钟',
+      priority: 'high',
+      isCompleted: false,
+      createdAt: '2026-12-10 14:20'
+    },
+    {
+      id: 'r3',
+      calendarId: 'cal-rel',
+      title: '核对周五交付部署清单与回滚配置',
+      notes: '注明依赖服务、config.toml 新增字段兼容与数据库幂等迁移。',
+      urlString: '',
+      mailId: null,
+      dueDate: '2026-12-11',
+      hasTime: true,
+      dueTime: '15:00',
+      isOverdue: false,
+      isToday: false,
+      isUrgent: false,
+      recurrence: '永不',
+      earlyReminder: '无',
+      priority: 'medium',
+      isCompleted: false,
+      createdAt: '2026-12-10 16:35'
+    },
+    {
+      id: 'r4',
+      calendarId: 'cal-work',
+      title: '每周四研发例会进度同步',
+      notes: '同步 Apple Mail 接入与提醒事项三栏管理模块排期。',
+      urlString: '',
+      mailId: null,
+      dueDate: '2026-12-10',
+      hasTime: false,
+      dueTime: '09:00',
+      isOverdue: false,
+      isToday: true,
+      isUrgent: false,
+      recurrence: '每周',
+      earlyReminder: '无',
+      priority: 'low',
+      isCompleted: false,
+      createdAt: '2026-12-01 09:00'
+    },
+    {
+      id: 'r5',
+      calendarId: 'cal-life',
+      title: '周末采购咖啡豆与滤纸（不在关注监控列表中）',
+      notes: '个人日常列表未勾选纳入「待(n)」，用于演示多列表过滤。',
+      urlString: '',
+      mailId: null,
+      dueDate: '2026-12-12',
+      hasTime: false,
+      dueTime: '10:00',
+      isOverdue: false,
+      isToday: false,
+      isUrgent: false,
+      recurrence: '永不',
+      earlyReminder: '无',
+      priority: 'none',
+      isCompleted: false,
+      createdAt: '2026-12-09 21:00'
+    },
+    {
+      id: 'r6',
+      calendarId: 'cal-mail',
+      title: '回复运维月度容灾演练时间确认邮件',
+      notes: '已确认周日凌晨窗口期。\n原邮件：' + buildMessageURL('20261207.101200.dr@ops.example.com'),
+      urlString: buildMessageURL('20261207.101200.dr@ops.example.com'),
+      mailId: null,
+      dueDate: '2026-12-08',
+      hasTime: true,
+      dueTime: '18:00',
+      isOverdue: false,
+      isToday: false,
+      isUrgent: false,
+      recurrence: '永不',
+      earlyReminder: '无',
+      priority: 'medium',
+      isCompleted: true,
+      createdAt: '2026-12-07 10:15'
+    }
+  ];
+
+  const wechatGroups = [
+    {
+      id: 'wx-prod',
+      name: '产品研发群',
+      time: '16:42',
+      title: '明天的接口评审，需要你补一张鉴权流程图',
+      body: '明天 10:00 评审签字接口方案。林工需要补充鉴权流程图，并在会前同步到群里；测试同学会一起核对异常分支。',
+      tags: ['明确找你', '需回应'],
+      unread: false
+    },
+    {
+      id: 'wx-deliv',
+      name: '项目交付对接',
+      time: '16:30',
+      title: '周五交付前，@所有人 确认部署清单与回滚方式',
+      body: '项目计划周五交付，请各模块负责人补齐依赖服务、配置变更与回滚方式，明天下午一起核对。',
+      tags: ['@所有人', '需回应'],
+      unread: true
+    }
+  ];
+
+  return {
+    page: 'attention', // 'attention' | 'mail' | 'reminders' | 'wechat' | 'settings'
+    notchOpen: false,
+    notchPinned: false,
+    notchTab: 'all', // 'all' | 'todos'
+    attentionThread: 'special-todos', // 'special-todos' | 'mail-focus' | 'wx-prod' | 'wx-deliv'
+    attentionSearch: '',
+    showListPicker: true,
+
+    mailFilter: 'deferred', // 'all' | 'deferred' | 'in_notch' | '需要处理' | '待回复' | '账单报销' | 'added' | 'ignored'
+    mailDaysRange: 7,
+    selectedMailId: 'm3',
+    mailSearch: '',
+    scanning: false,
+    scanProgress: 0,
+    scanText: '',
+
+    // 待办事项页状态（对标 github-kanban RemindersApp）
+    rmSelectionType: 'smart', // 'smart' | 'list'
+    rmSmartView: 'all', // 'today' | 'overdue' | 'scheduled' | 'highPriority' | 'all' | 'completed'
+    rmSelectedCalId: 'cal-mail',
+    rmSelectedId: 'r1',
+    rmPriorityFilter: 'all',
+    rmShowCompleted: true,
+    rmCompletedFolded: false,
+    rmSort: 'remindTime',
+    rmSearch: '',
+    rmInspectorOpen: true,
+    qcTitle: '',
+    qcDate: '2026-12-11',
+    qcTime: '18:00',
+    qcPriority: 'medium',
+    qcCalId: 'cal-mail',
+    qcUrgent: false,
+
+    // 设置页状态
+    mailPollSeconds: 45,
+    defaultTargetCalId: 'cal-mail',
+    showTodoInCompactNotch: true,
+
+    calendars,
+    mails,
+    reminders,
+    wechatGroups,
+    simCounter: 0,
+    undoFn: null
+  };
+}
+
+let S = createInitialState();
+let toastTimer = null;
+let hoverTimer = null;
+
+/* ==================== 派生统计计算 ==================== */
+function watchedCalendarIds() {
+  return new Set(S.calendars.filter(c => c.watchedInAttention).map(c => c.id));
+}
+function watchedIncompleteReminders() {
+  const watched = watchedCalendarIds();
+  return S.reminders.filter(r => !r.isCompleted && watched.has(r.calendarId));
+}
+function notchMails() {
+  return S.mails.filter(m => m.notchStatus === 'in_notch');
+}
+function deferredMails() {
+  return S.mails.filter(m => m.notchStatus === 'deferred');
+}
+function unreadWechatGroups() {
+  return S.wechatGroups.filter(g => g.unread);
+}
+function totalFocusCount() {
+  return notchMails().length + unreadWechatGroups().length;
+}
+function calById(id) {
+  return S.calendars.find(c => c.id === id) || S.calendars[0];
+}
+function prioLabel(p) {
+  return { high: '高 (!!!)', medium: '中 (!!)', low: '低 (!)', none: '无' }[p] || '无';
+}
+function prioSymbol(p) {
+  return { high: '!!!', medium: '!!', low: '!' }[p] || '';
+}
+function prioWeight(p) {
+  return { high: 3, medium: 2, low: 1, none: 0 }[p] || 0;
+}
+
+/* ==================== Toast & 横幅动效 ==================== */
+function showToast(msg, undoCallback = null) {
+  clearTimeout(toastTimer);
+  $('#toastMsg').textContent = msg;
+  S.undoFn = undoCallback;
+  $('#toastUndo').style.display = undoCallback ? 'inline-block' : 'none';
+  $('#toast').classList.add('show');
+  toastTimer = setTimeout(() => {
+    $('#toast').classList.remove('show');
+  }, 3600);
+}
+$('#toastUndo').onclick = () => {
+  if (S.undoFn) {
+    const fn = S.undoFn;
+    S.undoFn = null;
+    $('#toast').classList.remove('show');
+    fn();
+  }
+};
+
+function playCutin(text) {
+  const el = $('#cutin');
+  $('#cutinText').textContent = text;
+  el.classList.remove('play');
+  void el.offsetWidth;
+  el.classList.add('play');
+}
+
+/* ==================== 核心业务动作：邮件三键流转 & EventKit 提醒同步 ==================== */
+function addMailTodosToReminders(mailId, specificTodoId = null) {
+  const mail = S.mails.find(m => m.id === mailId);
+  if (!mail) return;
+  const prevStatus = mail.notchStatus;
+  const createdIds = [];
+  const targets = specificTodoId ? mail.todos.filter(t => t.id === specificTodoId) : mail.todos;
+
+  if (targets.length === 0) {
+    // 若无预设子待办，用邮件摘要自动生成一条
+    mail.todos.push({
+      id: 'mt-auto-' + Date.now(),
+      title: mail.subject,
+      detail: mail.summary,
+      dueDate: '2026-12-11',
+      dueTime: '18:00',
+      priority: 'medium',
+      calendarId: S.defaultTargetCalId,
+      addedReminderId: null
+    });
+  }
+
+  const listToCreate = specificTodoId ? mail.todos.filter(t => t.id === specificTodoId) : mail.todos;
+  listToCreate.forEach(td => {
+    if (td.addedReminderId) return;
+    const rid = 'r-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5);
+    const url = buildMessageURL(mail.messageId);
+    const calId = td.calendarId || S.defaultTargetCalId;
+    const newRem = {
+      id: rid,
+      calendarId: calId,
+      title: td.title,
+      notes: `【邮件待办总结】${td.detail}\n发件人：${mail.senderName} <${mail.senderEmail}>\n原主题：${mail.subject}\n原邮件：${url}`,
+      urlString: url,
+      mailId: mail.id,
+      dueDate: td.dueDate || '2026-12-11',
+      hasTime: Boolean(td.dueTime),
+      dueTime: td.dueTime || '18:00',
+      isOverdue: false,
+      isToday: td.dueDate === '2026-12-10',
+      isUrgent: td.priority === 'high',
+      recurrence: '永不',
+      earlyReminder: td.priority === 'high' ? '提前 15 分钟' : '无',
+      priority: td.priority || 'medium',
+      isCompleted: false,
+      createdAt: '刚刚'
+    };
+    S.reminders.unshift(newRem);
+    td.addedReminderId = rid;
+    createdIds.push({ rid, td });
+  });
+
+  if (mail.todos.every(t => Boolean(t.addedReminderId))) {
+    mail.notchStatus = 'added';
+  }
+  S.rmSelectedId = createdIds[0]?.rid || S.rmSelectedId;
+  renderAll();
+
+  const targetCalName = calById(listToCreate[0]?.calendarId || S.defaultTargetCalId).title;
+  showToast(`已写入提醒事项「${targetCalName}」并附带 message:// 邮件直达链接`, () => {
+    createdIds.forEach(({ rid, td }) => {
+      S.reminders = S.reminders.filter(r => r.id !== rid);
+      td.addedReminderId = null;
+    });
+    mail.notchStatus = prevStatus;
+    renderAll();
+  });
+}
+
+function deferMailToInbox(mailId) {
+  const mail = S.mails.find(m => m.id === mailId);
+  if (!mail) return;
+  const prev = mail.notchStatus;
+  mail.notchStatus = 'deferred';
+  S.selectedMailId = mail.id;
+  renderAll();
+  showToast('已从刘海收起，收纳至主窗口「邮件待办 → 待手动处理」', () => {
+    mail.notchStatus = prev;
+    renderAll();
+  });
+}
+
+function ignoreMail(mailId) {
+  const mail = S.mails.find(m => m.id === mailId);
+  if (!mail) return;
+  const prev = mail.notchStatus;
+  mail.notchStatus = 'ignored';
+  renderAll();
+  showToast('已忽略该邮件（可在「邮件待办 → 已忽略」中恢复）', () => {
+    mail.notchStatus = prev;
+    renderAll();
+  });
+}
+
+function toggleReminderDone(remId) {
+  const r = S.reminders.find(x => x.id === remId);
+  if (!r) return;
+  r.isCompleted = !r.isCompleted;
+  renderAll();
+  showToast(r.isCompleted ? `已完成「${r.title}」，待(n) 已实时更新` : `已恢复为未完成「${r.title}」`, () => {
+    r.isCompleted = !r.isCompleted;
+    renderAll();
+  });
+}
+
+function openMailPreviewModal(urlOrMailId) {
+  let mail = S.mails.find(m => m.id === urlOrMailId);
+  if (!mail && String(urlOrMailId).startsWith('message://')) {
+    const decoded = decodeURIComponent(String(urlOrMailId).replace(/^message:\/\//, '')).replace(/^<|>$/g, '');
+    mail = S.mails.find(m => m.messageId === decoded);
+  }
+  const url = mail ? buildMessageURL(mail.messageId) : String(urlOrMailId);
+  const dlg = $('#modal');
+  dlg.innerHTML = `
+    <div class="dlg-head">
+      <div>
+        <div style="font-size:10.5px;color:#ff8b94;font-weight:800;letter-spacing:1px">APPLE MAIL DEEP LINK 跳转预览</div>
+        <div style="font-size:15px;font-weight:900;margin-top:3px">✉️ ${esc(mail ? mail.subject : '通过 message:// 打开 Apple Mail 原邮件')}</div>
+      </div>
+      <button class="btn sm" id="closeModalBtn">关闭 ✕</button>
+    </div>
+    <div class="dlg-body">
+      <div class="mail-url-preview" style="margin-top:0;margin-bottom:14px">
+        <code>${esc(url)}</code>
+        <span class="tag red">点击提醒事项 URL 直接唤起 Mail.app</span>
+      </div>
+      ${mail ? `
+        <div style="display:flex;flex-wrap:wrap;gap:14px;font-size:11.5px;color:#555;padding-bottom:10px;border-bottom:1px solid var(--line)">
+          <span><b>发件人：</b>${esc(mail.senderName)} &lt;${esc(mail.senderEmail)}&gt;</span>
+          <span><b>邮箱：</b>${esc(mail.account)}</span>
+          <span><b>时间：</b>${esc(mail.time)}</span>
+          <span class="tag outline">LLM 分类：${esc(mail.category)}</span>
+        </div>
+        <div style="margin-top:12px;padding:10px 12px;background:#fff;border-left:3px solid var(--red);font-size:11.5px">
+          <b>AI 待办总结：</b>${esc(mail.summary)}
+        </div>
+        <pre style="margin-top:12px;padding:14px;background:#fff;border:1px solid var(--line);font:12px/1.75 var(--body);white-space:pre-wrap">${esc(mail.body)}</pre>
+      ` : `
+        <p style="font-size:12px;line-height:1.7">在真实 macOS 环境中，系统会通过 LaunchServices 直接调用 <b>Mail.app</b> 打开并高亮定位该 <code>Message-ID</code> 对应的原始邮件窗口（支持跨文件夹归档定位及 iPhone iCloud 同步后点击打开）。</p>
+      `}
+    </div>
+    <div class="dlg-foot">
+      <button class="btn primary" id="okModalBtn">知道了</button>
+    </div>
+  `;
+  dlg.showModal();
+  $('#closeModalBtn').onclick = () => dlg.close();
+  $('#okModalBtn').onclick = () => dlg.close();
+}
+
+/* ==================== 渲染顶部刘海（收起态 + 展开态） ==================== */
+function renderNotch() {
+  const isl = $('#island');
+  const nMails = notchMails();
+  const nWx = unreadWechatGroups();
+  const focusCount = nMails.length + nWx.length;
+  const watchedTodos = watchedIncompleteReminders();
+  const todoCount = watchedTodos.length;
+
+  // 左翼：四角星 + 状态标签
+  const hasNewMail = nMails.length > 0;
+  const leftTag = S.scanning ? '邮件AI' : (hasNewMail ? `✉️ ${nMails.length}` : '');
+  $('#wingL').innerHTML = `
+    <svg style="width:15px;height:15px;flex:none" viewBox="0 0 16 16">
+      <polygon points="8,0 10.2,5.8 16,8 10.2,10.2 8,16 5.8,10.2 0,8 5.8,5.8" fill="${hasNewMail || S.scanning ? '#e60012' : '#3d3d42'}" stroke="#fff" stroke-width="1"/>
+    </svg>
+    ${!S.notchOpen && leftTag ? `<span class="btag"><span>${esc(leftTag)}</span></span>` : ''}
+  `;
+
+  // 右翼：关注计数 + 精简 待(n)
+  $('#wingR').innerHTML = `
+    ${S.notchPinned ? '<span style="color:#e60012;font-size:9px">◆</span>' : ''}
+    <span class="bnum ${focusCount ? '' : 'zero'}" title="待阅关注数">${focusCount || '—'}</span>
+    ${S.showTodoInCompactNotch ? `<span class="btodo-chip ${todoCount ? '' : 'zero'}" title="指定多个提醒列表中的未完成待办数"><span>待(${todoCount})</span></span>` : ''}
+  `;
+
+  $('#notchFocusTotal').textContent = focusCount;
+  $('#notchTodoLabel').textContent = `待(${todoCount})`;
+  $('#notchTodoBtn').classList.toggle('active', S.notchTab === 'todos');
+  $('#notchPinBtn').classList.toggle('on', S.notchPinned);
+
+  // 展开态内部分页切换
+  $('#notchTabs').innerHTML = `
+    <button class="ip-tab ${S.notchTab === 'all' ? 'on' : ''}" data-ntab="all">新到邮件与群关注 <small>${focusCount}</small></button>
+    <button class="ip-tab ${S.notchTab === 'todos' ? 'on' : ''}" data-ntab="todos">未完成待办 · 待(${todoCount})</button>
+    <span style="margin-left:auto;font-size:10px;color:#888">${S.calendars.filter(c => c.watchedInAttention).length} 个监控列表</span>
+  `;
+
+  let listHTML = '';
+  if (S.notchTab === 'todos') {
+    if (watchedTodos.length === 0) {
+      listHTML = `<div style="padding:26px 12px;text-align:center;color:#aaa;font-size:11.5px">所选提醒事项列表已全部完成！</div>`;
+    } else {
+      listHTML = watchedTodos.map(r => {
+        const cal = calById(r.calendarId);
+        const isMailUrl = r.urlString.startsWith('message://');
+        return `
+          <div class="ntodo-row">
+            <button class="ntodo-check" data-toggle-rem="${r.id}" title="点击直接完成该待办" style="border-color:${cal.color}"></button>
+            <div class="ntodo-main">
+              <div class="ntodo-title">${esc(r.title)}</div>
+              <div class="ntodo-sub">
+                <span><i class="ntodo-dot" style="background:${cal.color}"></i> ${esc(cal.title)}</span>
+                ${r.isOverdue ? '<span style="color:#e60012;font-weight:800">已逾期</span>' : ''}
+                ${r.dueDate ? `<span>📅 ${esc(r.isToday ? '今天' : r.dueDate)} ${r.hasTime ? esc(r.dueTime) : ''}</span>` : ''}
+                ${r.priority === 'high' ? '<span style="color:#e60012;font-weight:900">!!!</span>' : ''}
+              </div>
+            </div>
+            ${isMailUrl ? `<button class="nbtn sm" data-open-mail="${esc(r.urlString)}" title="通过 message:// 打开对应原邮件">✉️ 原邮件</button>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+  } else {
+    // 邮件卡片优先展示，支持「添加到待办事项 / 暂不处理 / 忽略」
+    const mailCards = nMails.map(m => {
+      const td = m.todos[0];
+      const targetCal = calById(td?.calendarId || S.defaultTargetCalId);
+      return `
+        <div class="ncard mail-card">
+          <div class="ncard-top">
+            <span class="nbadge red">✉️ 新邮件</span>
+            <span class="nbadge cat">${esc(m.category)}</span>
+            <span class="ncard-sender">${esc(m.senderName)}</span>
+            <span class="ncard-time">${esc(m.time)}</span>
+          </div>
+          <div class="ncard-title">${esc(m.subject)}</div>
+          <div class="ncard-summary">${esc(m.summary)}</div>
+          ${td ? `
+            <div class="ncard-todo-box">
+              <b>待办</b>
+              <span style="flex:1">${esc(td.title)}</span>
+              <span class="ncard-todo-meta">→ ${esc(targetCal.title)}</span>
+            </div>
+          ` : ''}
+          <div class="ncard-btns">
+            <button class="nbtn add" data-mail-add="${m.id}">＋ 添加到待办事项</button>
+            <button class="nbtn defer" data-mail-defer="${m.id}" title="从刘海收起，收纳到主窗口「邮件待办」手动添加">暂不处理</button>
+            <button class="nbtn ignore" data-mail-ignore="${m.id}" title="直接忽略此邮件">忽略</button>
+            <button class="nbtn open-mail" data-open-mail="${m.id}">↗ 打开邮件</button>
+          </div>
+          <div class="ncard-stamp">已处理</div>
+        </div>
+      `;
+    }).join('');
+
+    const wxCards = nWx.map(g => `
+      <div class="ncard">
+        <div class="ncard-top">
+          <span class="nbadge">微信群</span>
+          <span class="ncard-sender">${esc(g.name)}</span>
+          ${g.tags.map(t => `<span class="nbadge red">${esc(t)}</span>`).join('')}
+          <span class="ncard-time">${esc(g.time)}</span>
+        </div>
+        <div class="ncard-title">${esc(g.title)}</div>
+        <div class="ncard-summary">${esc(g.body)}</div>
+        <div class="ncard-btns">
+          <button class="nbtn" data-wx-read="${g.id}">✓ 本群已阅</button>
+          <button class="nbtn open-mail" data-wx-jump="${g.id}">在主窗口查看 ▶</button>
+        </div>
+      </div>
+    `).join('');
+
+    listHTML = (mailCards + wxCards) || `
+      <div style="padding:26px 14px;text-align:center;color:#aaa">
+        <div style="display:inline-block;background:#fff;color:#000;font-weight:900;padding:4px 12px;transform:rotate(-3deg);box-shadow:4px 4px 0 var(--red);margin-bottom:8px">新消息已清空</div>
+        <div style="font-size:11px">当前还有 <b style="color:#fff">待(${todoCount})</b> 项未完成提醒事项，点击上方 <b>待(${todoCount})</b> 可直接查看</div>
+      </div>
+    `;
+  }
+  $('#notchList').innerHTML = listHTML;
+
+  // 计算刘海几何尺寸
+  if (!S.notchOpen) {
+    isl.classList.remove('open');
+    const compactW = S.showTodoInCompactNotch ? 356 : 276;
+    isl.style.setProperty('--iw', compactW + 'px');
+    isl.style.setProperty('--ih', '36px');
+    isl.style.setProperty('--ir', '14px');
+  } else {
+    isl.classList.add('open');
+    isl.style.setProperty('--iw', '496px');
+    isl.style.setProperty('--ir', '20px');
+    requestAnimationFrame(() => {
+      const panelH = $('.island-panel').scrollHeight;
+      isl.style.setProperty('--ih', Math.min(36 + panelH, window.innerHeight - 36) + 'px');
+    });
+  }
+}
+
+/* ==================== 渲染主窗口侧边栏 ==================== */
+function renderSidebar() {
+  const focusTotal = totalFocusCount();
+  const todoCount = watchedIncompleteReminders().length;
+  const deferredCount = deferredMails().length;
+  const allIncompleteCount = S.reminders.filter(r => !r.isCompleted).length;
+
+  const navItems = [
+    { id: 'attention', title: '需要关注', group: '工作空间', icon: '★', count: focusTotal, todoBadge: `待(${todoCount})` },
+    { id: 'mail',      title: '邮件待办', group: '工作空间', icon: '✉', count: deferredCount, todoBadge: '' },
+    { id: 'reminders', title: '待办事项', group: '工作空间', icon: '✓', count: allIncompleteCount, todoBadge: '' },
+    { id: 'wechat',    title: '群聊摘要', group: '工作空间', icon: '💬', count: 0, todoBadge: '' },
+    { id: 'settings',  title: '邮件与提醒设置', group: '偏好设置', icon: '⚙', count: 0, todoBadge: '' }
+  ];
+
+  let html = '';
+  let lastGroup = '';
+  navItems.forEach(item => {
+    if (item.group !== lastGroup) {
+      if (lastGroup) html += '</div>';
+      html += `<div class="nav-group-label">${item.group}</div><div class="nav-list">`;
+      lastGroup = item.group;
+    }
+    html += `
+      <button class="nav-item ${S.page === item.id ? 'active' : ''}" data-nav="${item.id}">
+        <span style="width:16px;text-align:center;font-weight:900">${item.icon}</span>
+        <span>${item.title}</span>
+        <span class="nav-badges">
+          ${item.todoBadge ? `<span class="nav-todo-pill">${item.todoBadge}</span>` : ''}
+          ${item.count ? `<span class="nav-count">${item.count}</span>` : ''}
+        </span>
+      </button>
+    `;
+  });
+  html += '</div>';
+  $('#sidebarNav').innerHTML = html;
+
+  const watchedNames = S.calendars.filter(c => c.watchedInAttention).map(c => c.title).join(' / ') || '未选择';
+  $('#sidebarSummaryText').textContent = `刘海待处理邮件 ${notchMails().length} · 已收纳 ${deferredCount}`;
+  $('#footerWatchInfo').textContent = `需要关注 待(${todoCount}) 监控列表：${watchedNames}`;
+}
+
+function makeRansom(title) {
+  return `<h1 class="ransom" aria-label="${esc(title)}">${Array.from(title).map(ch => `<i>${esc(ch)}</i>`).join('')}</h1>`;
+}
+
+/* ==================== 页面 1：需要关注（新增 待(n) 多列表未完成待办） ==================== */
+function renderAttentionPage() {
+  const watchedTodos = watchedIncompleteReminders();
+  const nMails = notchMails();
+  const focusCount = totalFocusCount();
+  const watchedCalCount = S.calendars.filter(c => c.watchedInAttention).length;
+
+  let html = `
+    <header class="page-head">
+      <div>
+        ${makeRansom('需要关注')}
+        <p class="page-desc">统一汇聚新邮件摘要、白名单微信群动向，以及所选多个提醒列表的未完成待办。</p>
+      </div>
+      <div class="head-burst" title="未读新消息关注数"><b>${String(focusCount).padStart(2, '0')}</b></div>
+      <button class="todo-summary-trigger ${S.attentionThread === 'special-todos' ? 'active' : ''}" id="attSelectTodosBtn" title="点击查看来自 ${watchedCalCount} 个指定列表的未完成待办">
+        <span>待(${watchedTodos.length})</span>
+        <small>${watchedCalCount} 个列表 ▾</small>
+      </button>
+      <div class="head-actions">
+        <button class="btn" id="toggleListPickerBtn">${S.showListPicker ? '收起监控列表选择' : '选择 待(n) 监控列表'}</button>
+        <button class="btn primary" id="openRemindersMgrBtn">进入待办事项管理 ▶</button>
+      </div>
+    </header>
+  `;
+
+  if (S.showListPicker) {
+    html += `
+      <div class="list-picker-bar">
+        <b style="color:var(--ink)">「待(${watchedTodos.length})」读取的提醒事项列表（多选）：</b>
+        ${S.calendars.map(cal => {
+          const cnt = S.reminders.filter(r => !r.isCompleted && r.calendarId === cal.id).length;
+          return `
+            <label class="list-check-pill ${cal.watchedInAttention ? 'on' : ''}" data-toggle-watch="${cal.id}">
+              <i class="list-dot" style="background:${cal.color}"></i>
+              <span>${esc(cal.title)} (${cnt})</span>
+            </label>
+          `;
+        }).join('')}
+        <span style="margin-left:auto;color:var(--muted);font-size:10.5px">勾选变化实时同步至顶部刘海与「需要关注」的 待(n)</span>
+      </div>
+    `;
+  }
+
+  // 左侧线程列表：第一项固定为「待(n) 未完成待办」，第二项为「新到邮件待决策」，后续为微信群
+  const threads = [
+    {
+      id: 'special-todos',
+      isTodoSpecial: true,
+      avatar: '待',
+      name: `未完成待办 · 待(${watchedTodos.length})`,
+      time: `${watchedCalCount} 个列表`,
+      preview: watchedTodos[0] ? `优先：${watchedTodos[0].title}` : '指定列表中的待办已全部完成',
+      badge: `待(${watchedTodos.length})`
+    },
+    {
+      id: 'mail-focus',
+      isTodoSpecial: false,
+      avatar: '✉',
+      name: 'Apple Mail · 新到邮件',
+      time: nMails[0]?.time || '刚刚',
+      preview: nMails[0] ? `${nMails[0].senderName}：${nMails[0].subject}` : `刘海新邮件已处理完（已收纳 ${deferredMails().length} 封）`,
+      badge: nMails.length ? String(nMails.length) : ''
+    },
+    ...S.wechatGroups.map(g => ({
+      id: g.id,
+      isTodoSpecial: false,
+      avatar: g.name[0],
+      name: g.name,
+      time: g.time,
+      preview: g.title,
+      badge: g.unread ? '1' : ''
+    }))
+  ].filter(t => !S.attentionSearch || t.name.includes(S.attentionSearch) || t.preview.includes(S.attentionSearch));
+
+  if (!threads.some(t => t.id === S.attentionThread)) {
+    S.attentionThread = threads[0]?.id || 'special-todos';
+  }
+
+  let rightHTML = '';
+  if (S.attentionThread === 'special-todos') {
+    rightHTML = `
+      <div class="reading-header">
+        <div class="t-avatar" style="background:var(--red)">待</div>
+        <div>
+          <div style="font-weight:900;font-size:14.5px">指定列表未完成待办 · 待(${watchedTodos.length})</div>
+          <div style="font-size:11px;color:var(--muted)">实时读取自：${S.calendars.filter(c => c.watchedInAttention).map(c => c.title).join('、') || '未勾选列表'}</div>
+        </div>
+        <div style="margin-left:auto;display:flex;gap:8px">
+          <button class="btn sm" data-goto="reminders">在待办管理中编辑 / 新建 ▶</button>
+        </div>
+      </div>
+      <div class="reading-scroll">
+        ${watchedTodos.length === 0 ? `
+          <div class="empty-box"><strong>待(0) · 全部搞定</strong><p>所选提醒事项列表中没有未完成的事项。</p></div>
+        ` : watchedTodos.map(r => {
+          const cal = calById(r.calendarId);
+          const isMail = r.urlString.startsWith('message://');
+          return `
+            <div class="rm-row" style="--list-color:${cal.color};cursor:default">
+              <button class="rm-check" data-toggle-rem="${r.id}" title="标记完成"></button>
+              <div class="rm-body">
+                <div class="rm-title">${esc(r.title)}</div>
+                ${r.notes ? `<div class="rm-notes-preview">${esc(r.notes.split('\n')[0])}</div>` : ''}
+                <div class="rm-chips">
+                  <span class="rm-chip"><i class="list-dot" style="background:${cal.color}"></i> ${esc(cal.title)}</span>
+                  ${r.isUrgent ? `<span class="rm-chip urgent">⏰ 紧急闹钟</span>` : ''}
+                  ${r.dueDate ? `<span class="rm-chip ${r.isOverdue ? 'overdue' : (r.isToday ? 'today' : '')}">${r.isOverdue ? '已逾期 · ' : ''}${r.isToday ? '今天' : esc(r.dueDate)} ${r.hasTime ? esc(r.dueTime) : ''}</span>` : ''}
+                  ${isMail ? `<button class="rm-chip mail-link" data-open-mail="${esc(r.urlString)}">✉️ 点击打开对应邮件 (message://)</button>` : ''}
+                </div>
+              </div>
+              ${prioSymbol(r.priority) ? `<span class="rm-prio-badge">${prioSymbol(r.priority)}</span>` : ''}
+              <button class="btn sm" data-inspect-rem="${r.id}">详情</button>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else if (S.attentionThread === 'mail-focus') {
+    rightHTML = `
+      <div class="reading-header">
+        <div class="t-avatar" style="background:var(--ink)">✉</div>
+        <div>
+          <div style="font-weight:900;font-size:14.5px">新到邮件关注流（与刘海实时同步）</div>
+          <div style="font-size:11px;color:var(--muted)">点击「添加到待办事项」写入 EventKit；点击「暂不处理」收纳至邮件待办页；点击「忽略」直接跳过</div>
+        </div>
+        <button class="btn sm" style="margin-left:auto" data-goto="mail">打开邮件待办收纳箱 (${deferredMails().length}) ▶</button>
+      </div>
+      <div class="reading-scroll">
+        ${nMails.length === 0 ? `
+          <div class="empty-box">
+            <strong>刘海无待决策新邮件</strong>
+            <p>你可以点击顶部「＋ 模拟新邮件推入刘海」体验新邮件到达，或前往「邮件待办」查看暂不处理的收纳邮件。</p>
+            <button class="btn primary" data-goto="mail">前往邮件待办收纳箱 (${deferredMails().length} 封)</button>
+          </div>
+        ` : nMails.map(m => `
+          <article class="p5-card accent">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+              <span class="tag red">✉️ 新邮件</span>
+              <span class="tag outline">${esc(m.category)}</span>
+              <span style="font-weight:800;font-size:12px">${esc(m.senderName)} &lt;${esc(m.senderEmail)}&gt;</span>
+              <span style="margin-left:auto;font:italic 11px var(--num);color:#777">${esc(m.time)}</span>
+            </div>
+            <h3 style="font-size:15.5px;font-weight:900;margin-bottom:8px">${esc(m.subject)}</h3>
+            <p style="font-size:12.5px;line-height:1.75;color:#333">${esc(m.summary)}</p>
+            ${m.todos.map(td => `
+              <div class="todo-extract-item">
+                <div style="font-size:11.5px;font-weight:800;color:var(--red)">AI 提取待办建议 → 目标列表：${esc(calById(td.calendarId).title)}</div>
+                <div style="font-size:13px;font-weight:800;margin-top:4px">${esc(td.title)}</div>
+                <div style="font-size:11px;color:var(--muted);margin-top:3px">截止：${esc(td.dueDate)} ${esc(td.dueTime)} · 优先级：${prioLabel(td.priority)}</div>
+              </div>
+            `).join('')}
+            <div style="display:flex;align-items:center;gap:8px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+              <button class="btn red" data-mail-add="${m.id}">＋ 添加到待办事项</button>
+              <button class="btn primary" data-mail-defer="${m.id}">暂不处理（收纳到邮件待办）</button>
+              <button class="btn ghost" data-mail-ignore="${m.id}">忽略此邮件</button>
+              <button class="btn sm" style="margin-left:auto" data-open-mail="${m.id}">↗ 打开原邮件</button>
+            </div>
+          </article>
+        `).join('')}
+      </div>
+    `;
+  } else {
+    const g = S.wechatGroups.find(x => x.id === S.attentionThread) || S.wechatGroups[0];
+    rightHTML = `
+      <div class="reading-header">
+        <div class="t-avatar">${esc(g.name[0])}</div>
+        <div>
+          <div style="font-weight:900;font-size:14.5px">${esc(g.name)}</div>
+          <div style="font-size:11px;color:var(--muted)">微信白名单群聊相关摘要</div>
+        </div>
+        <button class="btn sm" style="margin-left:auto" data-wx-read="${g.id}" ${!g.unread ? 'disabled' : ''}>${g.unread ? '✓ 本群已阅' : '已阅'}</button>
+      </div>
+      <div class="reading-scroll">
+        <article class="p5-card ${g.unread ? 'accent' : ''}">
+          <div style="display:flex;gap:6px;margin-bottom:10px">
+            ${g.tags.map(t => `<span class="tag red">${esc(t)}</span>`).join('')}
+            <span style="margin-left:auto;font:italic 11px var(--num);color:#777">${esc(g.time)}</span>
+          </div>
+          <h3 style="font-size:15.5px;font-weight:900;margin-bottom:8px">${esc(g.title)}</h3>
+          <p style="font-size:12.5px;line-height:1.8;color:#333">${esc(g.body)}</p>
+        </article>
+      </div>
+    `;
+  }
+
+  html += `
+    <div class="reader-layout">
+      <aside class="left-pane">
+        <div class="pane-search">
+          <span>🔍</span>
+          <input id="attSearchInput" placeholder="搜索待办、邮件或群聊…" value="${esc(S.attentionSearch)}">
+        </div>
+        <div class="thread-list">
+          ${threads.map(t => `
+            <button class="thread-row ${t.isTodoSpecial ? 'todo-special' : ''} ${S.attentionThread === t.id ? 'selected' : ''}" data-att-thread="${t.id}">
+              <div class="t-top">
+                <span class="t-avatar">${esc(t.avatar)}</span>
+                <span class="t-name">${esc(t.name)}</span>
+                <span class="t-time">${esc(t.time)}</span>
+              </div>
+              <p class="t-preview">${esc(t.preview)}</p>
+              ${t.badge ? `<b class="t-badge">${esc(t.badge)}</b>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      </aside>
+      <section class="right-reading">${rightHTML}</section>
+    </div>
+  `;
+
+  $('#workspace').innerHTML = html;
+  $('#attSelectTodosBtn').onclick = () => { S.attentionThread = 'special-todos'; renderAll(); };
+  $('#toggleListPickerBtn').onclick = () => { S.showListPicker = !S.showListPicker; renderAll(); };
+  $('#openRemindersMgrBtn').onclick = () => { S.page = 'reminders'; renderAll(); };
+  $('#attSearchInput').oninput = e => { S.attentionSearch = e.target.value; renderAttentionPage(); };
+}
+
+/* ==================== 页面 2：邮件待办（收纳箱 + 手动选择近 N 天 LLM 分类） ==================== */
+function renderMailPage() {
+  const filters = [
+    ['deferred', '暂不处理 · 待手动添加', S.mails.filter(m => m.notchStatus === 'deferred').length],
+    ['in_notch', '刘海待决策', S.mails.filter(m => m.notchStatus === 'in_notch').length],
+    ['all', '全部已读邮件', S.mails.filter(m => m.notchStatus !== 'ignored').length],
+    ['需要处理', '分类：需要处理', S.mails.filter(m => m.category === '需要处理' && m.notchStatus !== 'ignored').length],
+    ['待回复', '分类：待回复', S.mails.filter(m => m.category === '待回复' && m.notchStatus !== 'ignored').length],
+    ['账单报销', '分类：账单报销', S.mails.filter(m => m.category === '账单报销' && m.notchStatus !== 'ignored').length],
+    ['added', '已转提醒事项', S.mails.filter(m => m.notchStatus === 'added').length],
+    ['ignored', '已忽略', S.mails.filter(m => m.notchStatus === 'ignored').length]
+  ];
+
+  const visibleMails = S.mails.filter(m => {
+    if (S.mailFilter === 'deferred' && m.notchStatus !== 'deferred') return false;
+    if (S.mailFilter === 'in_notch' && m.notchStatus !== 'in_notch') return false;
+    if (S.mailFilter === 'added' && m.notchStatus !== 'added') return false;
+    if (S.mailFilter === 'ignored' && m.notchStatus !== 'ignored') return false;
+    if (S.mailFilter === 'all' && m.notchStatus === 'ignored') return false;
+    if (['需要处理', '待回复', '账单报销'].includes(S.mailFilter) && (m.category !== S.mailFilter || m.notchStatus === 'ignored')) return false;
+    if (S.mailSearch) {
+      const q = S.mailSearch.toLowerCase();
+      if (!m.subject.toLowerCase().includes(q) && !m.senderName.toLowerCase().includes(q) && !m.summary.toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!visibleMails.some(m => m.id === S.selectedMailId)) {
+    S.selectedMailId = visibleMails[0]?.id || null;
+  }
+  const cur = visibleMails.find(m => m.id === S.selectedMailId) || null;
+
+  let html = `
+    <header class="page-head">
+      <div>
+        ${makeRansom('邮件待办')}
+        <p class="page-desc">收纳刘海中「暂不处理」的邮件供手动编辑入库，同时支持选择近 N 天 Apple Mail 邮件批量进行 LLM 分类与待办提取。</p>
+      </div>
+      <div class="head-burst" title="待手动处理邮件数"><b>${String(deferredMails().length).padStart(2, '0')}</b></div>
+      <div class="head-actions">
+        <label style="font-size:11.5px;font-weight:800;display:flex;align-items:center;gap:6px;background:#fff;border:1.5px solid var(--ink);padding:4px 10px">
+          <span>近</span>
+          <input id="mailDaysInput" type="number" min="1" max="90" value="${S.mailDaysRange}" style="width:46px;border:1px solid var(--line);padding:2px 5px;font-weight:900;text-align:center">
+          <span>天</span>
+          <select id="mailDaysSelect" style="border:0;font-weight:800;background:transparent;color:var(--muted)">
+            <option value="">快捷</option>
+            ${[1, 3, 7, 14, 30].map(d => `<option value="${d}" ${S.mailDaysRange === d ? 'selected' : ''}>${d} 天</option>`).join('')}
+          </select>
+        </label>
+        <button class="btn red" id="runMailScanBtn" ${S.scanning ? 'disabled' : ''}>
+          ${S.scanning ? '正在读取并分类…' : `📥 读取近 ${S.mailDaysRange} 天邮件并分类`}
+        </button>
+      </div>
+    </header>
+
+    ${S.scanning ? `
+      <div class="scan-progress">
+        <span class="tag red">LLM 分类中</span>
+        <span>${esc(S.scanText)}</span>
+        <div class="scan-bar"><i style="width:${S.scanProgress}%"></i></div>
+        <b style="font-family:var(--num)">${S.scanProgress}%</b>
+      </div>
+    ` : ''}
+
+    <div class="mail-stats-strip">
+      ${filters.map(([k, label, cnt]) => `
+        <button class="cat-pill ${S.mailFilter === k ? 'on' : ''}" data-mfilter="${k}">
+          <span>${esc(label)}</span><b>${cnt}</b>
+        </button>
+      `).join('')}
+    </div>
+
+    <div class="reader-layout">
+      <aside class="left-pane">
+        <div class="pane-search">
+          <span>🔍</span>
+          <input id="mailSearchInput" placeholder="搜索主题、发件人或摘要…" value="${esc(S.mailSearch)}">
+        </div>
+        <div class="thread-list">
+          ${visibleMails.length === 0 ? `<div class="empty-box"><p>当前筛选下暂无邮件</p></div>` : visibleMails.map(m => {
+            const stBadge = {
+              in_notch: '刘海中',
+              deferred: '待添加',
+              added: '已入待办',
+              ignored: '已忽略'
+            }[m.notchStatus];
+            return `
+              <button class="thread-row ${S.selectedMailId === m.id ? 'selected' : ''}" data-sel-mail="${m.id}">
+                <div class="t-top">
+                  <span class="t-avatar">${esc(m.senderName[0])}</span>
+                  <span class="t-name">${esc(m.senderName)}</span>
+                  <span class="t-time">${esc(m.time)}</span>
+                </div>
+                <p class="t-preview"><b>[${esc(m.category)}]</b> ${esc(m.subject)}</p>
+                <b class="t-badge">${esc(stBadge)}</b>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </aside>
+
+      <section class="right-reading">
+        ${!cur ? `<div class="empty-box"><strong>未选中邮件</strong><p>在左侧选择一封邮件，即可调整提取的待办事项并插入到指定提醒列表。</p></div>` : `
+          <div class="reading-header">
+            <div class="t-avatar">${esc(cur.senderName[0])}</div>
+            <div style="min-width:0;flex:1">
+              <div style="font-weight:900;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(cur.subject)}</div>
+              <div style="font-size:11px;color:var(--muted)">${esc(cur.senderName)} &lt;${esc(cur.senderEmail)}&gt; · ${esc(cur.account)} · ${esc(cur.time)}</div>
+            </div>
+            <button class="btn sm" data-open-mail="${cur.id}">↗ 在 Apple Mail 中打开</button>
+            ${cur.notchStatus !== 'ignored'
+              ? `<button class="btn sm ghost" data-mail-ignore="${cur.id}">忽略邮件</button>`
+              : `<button class="btn sm" data-mail-restore="${cur.id}">恢复到待处理</button>`}
+          </div>
+
+          <div class="reading-scroll">
+            <article class="p5-card accent">
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+                <span class="tag red">LLM 分类：${esc(cur.category)}</span>
+                <span class="tag outline">状态：${esc({in_notch:'正在刘海展示',deferred:'暂不处理（待手动入库）',added:'已写入提醒事项',ignored:'已忽略'}[cur.notchStatus])}</span>
+              </div>
+              <h4 style="font-size:12px;color:var(--muted);margin-bottom:4px">邮件待办总结</h4>
+              <p style="font-size:13px;line-height:1.75;font-weight:700">${esc(cur.summary)}</p>
+
+              <div class="mail-url-preview">
+                <code>跳转链接：${esc(buildMessageURL(cur.messageId))}</code>
+                <button class="btn sm" style="padding:2px 8px" data-open-mail="${cur.id}">测试点击跳转</button>
+              </div>
+
+              <div style="margin-top:16px;display:flex;align-items:center;justify-content:space-between">
+                <h4 style="font-size:12.5px;font-weight:900">提取的待办事项（可编辑后插入提醒事项列表）</h4>
+                <button class="btn sm" data-new-subtodo="${cur.id}">＋ 手动补一条待办</button>
+              </div>
+
+              ${cur.todos.length === 0 ? `<p style="font-size:11.5px;color:var(--muted);margin-top:8px">LLM 判断该邮件无需待办；你也可以点击右上角「手动补一条待办」。</p>` : cur.todos.map(td => `
+                <div class="todo-extract-item ${td.addedReminderId ? 'added' : ''}" data-td-box="${td.id}">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <span style="font-size:11px;font-weight:900;color:${td.addedReminderId ? 'var(--green)' : 'var(--red)'}">
+                      ${td.addedReminderId ? '✓ 已写入系统提醒事项（含 message:// 链接）' : '待插入提醒事项'}
+                    </span>
+                    ${td.addedReminderId
+                      ? `<button class="btn sm" data-inspect-rem="${td.addedReminderId}">在待办管理中查看 ▶</button>`
+                      : `<button class="btn sm red" data-add-single-todo="${cur.id}:${td.id}">＋ 添加到提醒事项</button>`}
+                  </div>
+                  <div class="todo-form-grid">
+                    <input data-td-field="${cur.id}:${td.id}:title" value="${esc(td.title)}" placeholder="待办标题" ${td.addedReminderId ? 'disabled' : ''}>
+                    <input type="date" data-td-field="${cur.id}:${td.id}:dueDate" value="${esc(td.dueDate)}" ${td.addedReminderId ? 'disabled' : ''}>
+                    <select data-td-field="${cur.id}:${td.id}:priority" ${td.addedReminderId ? 'disabled' : ''}>
+                      <option value="high" ${td.priority === 'high' ? 'selected' : ''}>高优先 (!!!)</option>
+                      <option value="medium" ${td.priority === 'medium' ? 'selected' : ''}>中优先 (!!)</option>
+                      <option value="low" ${td.priority === 'low' ? 'selected' : ''}>低优先 (!)</option>
+                      <option value="none" ${td.priority === 'none' ? 'selected' : ''}>无优先级</option>
+                    </select>
+                    <select data-td-field="${cur.id}:${td.id}:calendarId" ${td.addedReminderId ? 'disabled' : ''}>
+                      ${S.calendars.map(c => `<option value="${c.id}" ${td.calendarId === c.id ? 'selected' : ''}>列表：${esc(c.title)}</option>`).join('')}
+                    </select>
+                  </div>
+                </div>
+              `).join('')}
+            </article>
+
+            <article class="p5-card">
+              <div style="font-size:11.5px;font-weight:900;color:var(--muted);margin-bottom:8px">APPLE MAIL 原始邮件正文</div>
+              <pre style="font:12px/1.8 var(--body);white-space:pre-wrap;color:#2c2c2a">${esc(cur.body)}</pre>
+            </article>
+          </div>
+        `}
+      </section>
+    </div>
+  `;
+
+  $('#workspace').innerHTML = html;
+  $('#mailDaysInput').onchange = e => {
+    const v = Math.max(1, Math.min(90, Number(e.target.value) || 7));
+    S.mailDaysRange = v;
+    renderMailPage();
+  };
+  $('#mailDaysSelect').onchange = e => {
+    if (e.target.value) { S.mailDaysRange = Number(e.target.value); renderMailPage(); }
+  };
+  $('#runMailScanBtn').onclick = () => simulateBatchScan(S.mailDaysRange);
+  $('#mailSearchInput').oninput = e => { S.mailSearch = e.target.value; renderMailPage(); };
+}
+
+/* ==================== 页面 3：待办事项管理（参考 github-kanban RemindersApp 三栏设计） ==================== */
+function getFilteredReminders() {
+  let list = S.reminders.filter(r => {
+    if (S.rmSelectionType === 'smart') {
+      switch (S.rmSmartView) {
+        case 'today': if (r.isCompleted || (!r.isToday && !r.isOverdue)) return false; break;
+        case 'overdue': if (r.isCompleted || !r.isOverdue) return false; break;
+        case 'scheduled': if (r.isCompleted || !r.dueDate) return false; break;
+        case 'highPriority': if (r.isCompleted || r.priority !== 'high') return false; break;
+        case 'completed': if (!r.isCompleted) return false; break;
+        case 'all': if (!S.rmShowCompleted && r.isCompleted) return false; break;
+      }
+    } else {
+      if (r.calendarId !== S.rmSelectedCalId) return false;
+      if (!S.rmShowCompleted && r.isCompleted) return false;
+    }
+    if (S.rmPriorityFilter !== 'all' && r.priority !== S.rmPriorityFilter) return false;
+    if (S.rmSearch) {
+      const q = S.rmSearch.toLowerCase();
+      if (!r.title.toLowerCase().includes(q) && !r.notes.toLowerCase().includes(q) && !r.urlString.toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  list.sort((a, b) => {
+    if (S.rmSort === 'priority') return prioWeight(b.priority) - prioWeight(a.priority);
+    if (S.rmSort === 'title') return a.title.localeCompare(b.title, 'zh-CN');
+    return (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
+  });
+  return list;
+}
+
+function renderRemindersPage() {
+  const smartDefs = [
+    ['today', '今天', '📅', S.reminders.filter(r => !r.isCompleted && (r.isToday || r.isOverdue)).length],
+    ['overdue', '已逾期', '!', S.reminders.filter(r => !r.isCompleted && r.isOverdue).length],
+    ['scheduled', '计划', '🕒', S.reminders.filter(r => !r.isCompleted && r.dueDate).length],
+    ['highPriority', '高优先', '⚑', S.reminders.filter(r => !r.isCompleted && r.priority === 'high').length],
+    ['all', '全部', '▤', S.reminders.filter(r => !r.isCompleted).length],
+    ['completed', '已完成', '✓', S.reminders.filter(r => r.isCompleted).length]
+  ];
+
+  const filtered = getFilteredReminders();
+  const overdueList = filtered.filter(r => !r.isCompleted && r.isOverdue);
+  const pendingList = filtered.filter(r => !r.isCompleted && !r.isOverdue);
+  const completedList = filtered.filter(r => r.isCompleted);
+
+  if (!S.reminders.some(r => r.id === S.rmSelectedId)) {
+    S.rmSelectedId = filtered[0]?.id || S.reminders[0]?.id || null;
+  }
+  const sel = S.reminders.find(r => r.id === S.rmSelectedId) || null;
+
+  const viewTitle = S.rmSelectionType === 'smart'
+    ? smartDefs.find(d => d[0] === S.rmSmartView)?.[1] || '全部'
+    : calById(S.rmSelectedCalId).title;
+
+  const groupsBySource = {};
+  S.calendars.forEach(c => {
+    groupsBySource[c.source] = groupsBySource[c.source] || [];
+    groupsBySource[c.source].push(c);
+  });
+
+  const renderRow = r => {
+    const cal = calById(r.calendarId);
+    const isMail = r.urlString.startsWith('message://');
+    const hasUrl = Boolean(r.urlString.trim());
+    return `
+      <div class="rm-row ${r.isCompleted ? 'done' : ''} ${S.rmSelectedId === r.id ? 'selected' : ''}" data-select-rem="${r.id}" style="--list-color:${cal.color}">
+        <button class="rm-check" data-toggle-rem="${r.id}" title="${r.isCompleted ? '取消完成' : '标记为已完成'}">${r.isCompleted ? '✓' : ''}</button>
+        <div class="rm-body">
+          <div class="rm-title">${esc(r.title)}</div>
+          ${r.notes ? `<div class="rm-notes-preview">${esc(r.notes.split('\n')[0])}</div>` : ''}
+          <div class="rm-chips">
+            ${r.isUrgent && !r.isCompleted ? `<span class="rm-chip urgent">⏰ 紧急闹钟</span>` : ''}
+            ${r.dueDate ? `<span class="rm-chip ${r.isOverdue && !r.isCompleted ? 'overdue' : (r.isToday ? 'today' : '')}">📅 ${r.isToday ? '今天' : esc(r.dueDate)} ${r.hasTime ? esc(r.dueTime) : ''}</span>` : ''}
+            ${r.earlyReminder !== '无' ? `<span class="rm-chip">🔔 ${esc(r.earlyReminder)}</span>` : ''}
+            ${r.recurrence !== '永不' ? `<span class="rm-chip">↻ ${esc(r.recurrence)}</span>` : ''}
+            ${isMail ? `<button class="rm-chip mail-link" data-open-mail="${esc(r.urlString)}">✉️ 打开对应邮件</button>` : (hasUrl ? `<button class="rm-chip mail-link" data-open-mail="${esc(r.urlString)}">🔗 打开链接</button>` : '')}
+            ${S.rmSelectionType === 'smart' ? `<span class="rm-chip"><i class="list-dot" style="background:${cal.color}"></i> ${esc(cal.title)}</span>` : ''}
+          </div>
+        </div>
+        <div class="rm-hover-acts">
+          ${!r.isCompleted ? `<button class="btn sm" data-postpone-rem="${r.id}">明天</button>` : ''}
+          <button class="btn sm ghost" data-del-rem="${r.id}">删除</button>
+        </div>
+        ${prioSymbol(r.priority) ? `<span class="rm-prio-badge">${prioSymbol(r.priority)}</span>` : ''}
+      </div>
+    `;
+  };
+
+  let html = `
+    <div class="rm-workspace ${S.rmInspectorOpen ? '' : 'no-inspector'}">
+      <!-- 左栏：智能视图 Bento + 我的列表 -->
+      <aside class="rm-sidebar">
+        <div class="rm-sync-card">
+          <i class="live-dot"></i>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:11px;font-weight:900">本机提醒事项 · 已连接</div>
+            <small>EventKit 实时双向同步</small>
+          </div>
+          <button class="btn sm" id="rmRefreshBtn" style="padding:2px 6px" title="立即同步">↻</button>
+        </div>
+
+        <div class="rm-side-scroll">
+          <div class="rm-sec-title"><span>智能视图</span></div>
+          <div class="bento-grid">
+            ${smartDefs.map(([key, title, ic, cnt]) => {
+              const active = S.rmSelectionType === 'smart' && S.rmSmartView === key;
+              return `
+                <button class="bento-card ${active ? 'active' : ''}" data-rm-smart="${key}">
+                  <div class="bento-top">
+                    <span class="bento-icon">${ic}</span>
+                    <span class="bento-num">${cnt}</span>
+                  </div>
+                  <span class="bento-label">${title}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="rm-sec-title">
+            <span>我的列表</span>
+            <span style="font-size:9.5px;color:var(--red)">★=计入待(n)</span>
+          </div>
+          ${Object.entries(groupsBySource).map(([src, cals]) => `
+            <div class="cal-source-label">${esc(src)}</div>
+            ${cals.map(c => {
+              const active = S.rmSelectionType === 'list' && S.rmSelectedCalId === c.id;
+              const cnt = S.reminders.filter(r => !r.isCompleted && r.calendarId === c.id).length;
+              return `
+                <div class="cal-row ${active ? 'active' : ''}" data-rm-cal="${c.id}" style="cursor:pointer">
+                  <i class="list-dot" style="background:${active ? '#fff' : c.color}"></i>
+                  <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.title)}</span>
+                  <button class="cal-watch-star ${c.watchedInAttention ? 'on' : ''}" data-toggle-watch="${c.id}" title="点击切换是否将该列表的未完成项计入「需要关注 待(n)」">★</button>
+                  <span class="cal-count">${cnt}</span>
+                </div>
+              `;
+            }).join('')}
+          `).join('')}
+
+          <button class="btn sm" id="newCalBtn" style="width:100%;margin-top:8px;justify-content:center">＋ 新建提醒事项列表</button>
+        </div>
+      </aside>
+
+      <!-- 中栏：工具栏 + Quick Capture 极速新建 + 三段列表 -->
+      <section class="rm-main">
+        <div class="rm-toolbar">
+          <div class="rm-toolbar-title">
+            <strong>${esc(viewTitle)}</strong>
+            <small>共 ${overdueList.length + pendingList.length} 项待办${overdueList.length ? ` · ${overdueList.length} 项已逾期` : ''}${completedList.length ? ` · ${completedList.length} 项已完成` : ''}</small>
+          </div>
+          <div class="rm-toolbar-controls">
+            <select id="rmPrioFilter">
+              <option value="all" ${S.rmPriorityFilter === 'all' ? 'selected' : ''}>全部优先级</option>
+              <option value="high" ${S.rmPriorityFilter === 'high' ? 'selected' : ''}>高优先级 (!!!)</option>
+              <option value="medium" ${S.rmPriorityFilter === 'medium' ? 'selected' : ''}>中优先级 (!!)</option>
+              <option value="low" ${S.rmPriorityFilter === 'low' ? 'selected' : ''}>低优先级 (!)</option>
+            </select>
+            <button class="btn sm ${S.rmShowCompleted ? 'primary' : ''}" id="rmToggleShowDoneBtn">已完成</button>
+            <select id="rmSortSelect">
+              <option value="remindTime" ${S.rmSort === 'remindTime' ? 'selected' : ''}>按提醒时间</option>
+              <option value="priority" ${S.rmSort === 'priority' ? 'selected' : ''}>按优先级</option>
+              <option value="title" ${S.rmSort === 'title' ? 'selected' : ''}>按标题</option>
+            </select>
+            <input class="rm-search-input" id="rmSearchInput" placeholder="搜索提醒 / 备注 / URL" value="${esc(S.rmSearch)}">
+            <button class="btn sm" id="rmToggleInspBtn" title="显示/隐藏右侧详情检查器">${S.rmInspectorOpen ? '收起检查器' : '展开检查器'}</button>
+          </div>
+        </div>
+
+        <!-- Quick Capture Bar -->
+        <div class="quick-capture">
+          <div class="qc-top">
+            <span class="qc-plus">+</span>
+            <input id="qcTitleInput" placeholder="快速新建提醒事项… 按 Enter 立即写入本机提醒事项与 iCloud" value="${esc(S.qcTitle)}">
+            <button class="btn sm red" id="qcAddBtn">添加</button>
+          </div>
+          <div class="qc-meta">
+            <span>提醒时间:</span>
+            <input type="date" id="qcDateInput" value="${esc(S.qcDate)}">
+            <input type="time" id="qcTimeInput" value="${esc(S.qcTime)}">
+            <span>优先级:</span>
+            <div class="prio-seg">
+              ${[['none','无'],['low','低'],['medium','中'],['high','高']].map(([k,v]) => `
+                <button class="${S.qcPriority === k ? 'on' : ''}" data-qc-prio="${k}">${v}</button>
+              `).join('')}
+            </div>
+            <span>列表:</span>
+            <select id="qcCalSelect">
+              ${S.calendars.map(c => `<option value="${c.id}" ${S.qcCalId === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+            </select>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:800;color:${S.qcUrgent ? 'var(--red)' : 'var(--muted)'}">
+              <input type="checkbox" id="qcUrgentCheck" ${S.qcUrgent ? 'checked' : ''}> ⏰ 紧急闹钟
+            </label>
+          </div>
+        </div>
+
+        <!-- 三段分组列表 -->
+        <div class="rm-list-scroll">
+          ${overdueList.length === 0 && pendingList.length === 0 && completedList.length === 0 ? `
+            <div class="empty-box"><strong>当前视图暂无事项</strong><p>在上方极速新建栏输入标题按 Enter，或从「邮件待办」一键转入。</p></div>
+          ` : ''}
+          ${overdueList.length > 0 ? `
+            <div class="rm-group-head danger"><span>已逾期</span><span class="cnt">${overdueList.length}</span></div>
+            ${overdueList.map(renderRow).join('')}
+          ` : ''}
+          ${pendingList.length > 0 ? `
+            <div class="rm-group-head"><span>${overdueList.length ? '待处理' : '提醒事项'}</span><span class="cnt">${pendingList.length}</span></div>
+            ${pendingList.map(renderRow).join('')}
+          ` : ''}
+          ${completedList.length > 0 ? `
+            <button class="rm-group-head" id="foldDoneBtn" style="cursor:pointer">
+              <span>${S.rmCompletedFolded ? '▸' : '▾'} 已完成</span><span class="cnt">${completedList.length}</span>
+            </button>
+            ${!S.rmCompletedFolded ? completedList.map(renderRow).join('') : ''}
+          ` : ''}
+        </div>
+      </section>
+
+      <!-- 右栏：312pt Inspector 详情检查器 -->
+      ${S.rmInspectorOpen ? `
+        <aside class="rm-inspector">
+          ${!sel ? `<div class="empty-box" style="flex:1"><strong>未选中事项</strong><p>点击中间列表任意待办可在此编辑标题、备注、邮件跳转 URL、闹钟与重复规则。</p></div>` : `
+            <div class="rmi-head">
+              <button class="btn sm ${sel.isCompleted ? 'primary' : ''}" data-toggle-rem="${sel.id}">${sel.isCompleted ? '✓ 已完成' : '○ 标记完成'}</button>
+              <button class="btn sm ghost" style="color:var(--red)" data-del-rem="${sel.id}">删除提醒</button>
+            </div>
+            <div class="rmi-scroll">
+              <!-- 卡片 1：标题 + 备注 + 邮件 URL 直达 -->
+              <div class="rmi-card">
+                <h4>内容与邮件链接</h4>
+                <input class="rmi-title-input" id="inspTitle" value="${esc(sel.title)}" placeholder="提醒标题">
+                <textarea class="rmi-notes-input" id="inspNotes" placeholder="备注 / 邮件待办总结…">${esc(sel.notes)}</textarea>
+                <div class="rmi-url-box">
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:10.5px;font-weight:800">
+                    <span>🔗 关联 URL ${sel.urlString.startsWith('message://') ? '(Apple Mail 邮件直达)' : ''}</span>
+                  </div>
+                  <div class="rmi-url-row">
+                    <input id="inspUrl" value="${esc(sel.urlString)}" placeholder="message://%3C...%3E 或 https://...">
+                  </div>
+                  ${sel.urlString.trim() ? `
+                    <button class="btn sm red" style="justify-content:center" data-open-mail="${esc(sel.urlString)}">
+                      ${sel.urlString.startsWith('message://') ? '✉️ 点击打开对应 Apple Mail 邮件' : '↗ 打开关联链接'}
+                    </button>
+                  ` : ''}
+                </div>
+              </div>
+
+              <!-- 卡片 2：提醒时间 + 紧急准时闹钟 + 重复 + 提前提醒 -->
+              <div class="rmi-card">
+                <h4>时间与闹钟 (EventKit)</h4>
+                <div class="rmi-field-row">
+                  <span>📅 截止日期</span>
+                  <input type="date" id="inspDate" value="${esc(sel.dueDate)}">
+                </div>
+                <div class="rmi-field-row">
+                  <span>🕒 提醒时刻</span>
+                  <input type="time" id="inspTime" value="${esc(sel.dueTime)}">
+                </div>
+                <div class="rmi-field-row">
+                  <span>⏰ 紧急 (准时响铃闹钟)</span>
+                  <input type="checkbox" id="inspUrgent" ${sel.isUrgent ? 'checked' : ''} style="accent-color:var(--red);width:15px;height:15px">
+                </div>
+                <div class="rmi-field-row">
+                  <span>↻ 重复规则</span>
+                  <select id="inspRecurrence">
+                    ${['永不','每天','工作日','周末','每周','每两周','每月','每 3 个月','每年'].map(opt => `<option ${sel.recurrence === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="rmi-field-row">
+                  <span>🔔 提前提醒</span>
+                  <select id="inspEarly">
+                    ${['无','提前 5 分钟','提前 15 分钟','提前 30 分钟','提前 1 小时','提前 1 天'].map(opt => `<option ${sel.earlyReminder === opt ? 'selected' : ''}>${opt}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+
+              <!-- 卡片 3：列表归属 + 优先级 -->
+              <div class="rmi-card">
+                <h4>列表与优先级</h4>
+                <div class="rmi-field-row">
+                  <span>所属列表</span>
+                  <select id="inspCal">
+                    ${S.calendars.map(c => `<option value="${c.id}" ${sel.calendarId === c.id ? 'selected' : ''}>${esc(c.title)} (${esc(c.source)})</option>`).join('')}
+                  </select>
+                </div>
+                <div class="rmi-field-row">
+                  <span>优先级</span>
+                  <div class="prio-seg">
+                    ${[['none','无'],['low','低'],['medium','中'],['high','高']].map(([k,v]) => `
+                      <button class="${sel.priority === k ? 'on' : ''}" data-insp-prio="${k}">${v}</button>
+                    `).join('')}
+                  </div>
+                </div>
+              </div>
+
+              <div style="font-size:10.5px;color:var(--muted);padding:2px 4px">
+                账户来源：${esc(calById(sel.calendarId).source)} · 创建于 ${esc(sel.createdAt)}
+              </div>
+            </div>
+            <div class="rmi-foot">● 已与系统「提醒事项」及 iCloud 保持实时同步</div>
+          `}
+        </aside>
+      ` : ''}
+    </div>
+  `;
+
+  $('#workspace').innerHTML = html;
+
+  // 绑定待办页控件事件
+  $('#rmRefreshBtn').onclick = () => showToast('已与本机 EventKit 提醒事项完成双向刷新');
+  $('#rmPrioFilter').onchange = e => { S.rmPriorityFilter = e.target.value; renderRemindersPage(); };
+  $('#rmToggleShowDoneBtn').onclick = () => { S.rmShowCompleted = !S.rmShowCompleted; renderRemindersPage(); };
+  $('#rmSortSelect').onchange = e => { S.rmSort = e.target.value; renderRemindersPage(); };
+  $('#rmSearchInput').oninput = e => { S.rmSearch = e.target.value; renderRemindersPage(); };
+  $('#rmToggleInspBtn').onclick = () => { S.rmInspectorOpen = !S.rmInspectorOpen; renderRemindersPage(); };
+  if ($('#foldDoneBtn')) $('#foldDoneBtn').onclick = () => { S.rmCompletedFolded = !S.rmCompletedFolded; renderRemindersPage(); };
+
+  // Quick Capture 新建
+  const submitQuick = () => {
+    const title = $('#qcTitleInput').value.trim();
+    if (!title) { $('#qcTitleInput').focus(); return; }
+    const rid = 'r-qc-' + Date.now();
+    S.reminders.unshift({
+      id: rid,
+      calendarId: S.qcCalId,
+      title,
+      notes: '',
+      urlString: '',
+      mailId: null,
+      dueDate: S.qcDate,
+      hasTime: Boolean(S.qcTime),
+      dueTime: S.qcTime || '09:00',
+      isOverdue: false,
+      isToday: S.qcDate === '2026-12-10',
+      isUrgent: S.qcUrgent,
+      recurrence: '永不',
+      earlyReminder: '无',
+      priority: S.qcPriority,
+      isCompleted: false,
+      createdAt: '刚刚'
+    });
+    S.qcTitle = '';
+    S.rmSelectedId = rid;
+    renderAll();
+    showToast(`已新建提醒「${title}」并同步至 EventKit`, () => {
+      S.reminders = S.reminders.filter(r => r.id !== rid);
+      renderAll();
+    });
+  };
+  $('#qcTitleInput').oninput = e => { S.qcTitle = e.target.value; };
+  $('#qcTitleInput').onkeydown = e => { if (e.key === 'Enter') submitQuick(); };
+  $('#qcAddBtn').onclick = submitQuick;
+  $('#qcDateInput').onchange = e => { S.qcDate = e.target.value; };
+  $('#qcTimeInput').onchange = e => { S.qcTime = e.target.value; };
+  $('#qcCalSelect').onchange = e => { S.qcCalId = e.target.value; };
+  $('#qcUrgentCheck').onchange = e => { S.qcUrgent = e.target.checked; renderRemindersPage(); };
+
+  $('#newCalBtn').onclick = openNewCalendarModal;
+
+  // Inspector 实时写回
+  if (sel && S.rmInspectorOpen) {
+    $('#inspTitle').onchange = e => { if (e.target.value.trim()) { sel.title = e.target.value.trim(); renderAll(); } };
+    $('#inspNotes').onchange = e => { sel.notes = e.target.value; renderAll(); };
+    $('#inspUrl').onchange = e => { sel.urlString = e.target.value.trim(); renderAll(); };
+    $('#inspDate').onchange = e => { sel.dueDate = e.target.value; sel.isToday = e.target.value === '2026-12-10'; renderAll(); };
+    $('#inspTime').onchange = e => { sel.dueTime = e.target.value; sel.hasTime = Boolean(e.target.value); renderAll(); };
+    $('#inspUrgent').onchange = e => { sel.isUrgent = e.target.checked; renderAll(); };
+    $('#inspRecurrence').onchange = e => { sel.recurrence = e.target.value; renderAll(); };
+    $('#inspEarly').onchange = e => { sel.earlyReminder = e.target.value; renderAll(); };
+    $('#inspCal').onchange = e => { sel.calendarId = e.target.value; renderAll(); };
+  }
+}
+
+function openNewCalendarModal() {
+  const dlg = $('#modal');
+  dlg.innerHTML = `
+    <div class="dlg-head">
+      <div style="font-size:15px;font-weight:900">＋ 新建提醒事项列表 (EventKit)</div>
+      <button class="btn sm" id="closeCalDlg">关闭 ✕</button>
+    </div>
+    <div class="dlg-body" style="display:flex;flex-direction:column;gap:12px">
+      <label style="display:flex;flex-direction:column;gap:5px;font-weight:800;font-size:12px">
+        <span>列表名称</span>
+        <input id="newCalName" placeholder="例如：客户跟进 / 邮件专项" style="padding:8px;border:1.5px solid var(--ink)">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:5px;font-weight:800;font-size:12px">
+        <span>账户来源</span>
+        <select id="newCalSource" style="padding:8px;border:1.5px solid var(--ink)">
+          <option value="iCloud">iCloud</option>
+          <option value="我的 Mac">我的 Mac</option>
+        </select>
+      </label>
+      <label style="display:flex;align-items:center;gap:7px;font-weight:800;font-size:12px">
+        <input type="checkbox" id="newCalWatch" checked style="accent-color:var(--red)">
+        <span>同时纳入「需要关注 / 刘海」的 待(n) 未完成计数</span>
+      </label>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn" id="cancelCalDlg">取消</button>
+      <button class="btn red" id="saveCalDlg">创建列表</button>
+    </div>
+  `;
+  dlg.showModal();
+  $('#closeCalDlg').onclick = () => dlg.close();
+  $('#cancelCalDlg').onclick = () => dlg.close();
+  $('#saveCalDlg').onclick = () => {
+    const name = $('#newCalName').value.trim();
+    if (!name) return;
+    const id = 'cal-' + Date.now();
+    S.calendars.push({
+      id,
+      title: name,
+      color: '#e60012',
+      source: $('#newCalSource').value,
+      isDefault: false,
+      watchedInAttention: $('#newCalWatch').checked
+    });
+    S.rmSelectionType = 'list';
+    S.rmSelectedCalId = id;
+    dlg.close();
+    renderAll();
+    showToast(`已在 EventKit 创建列表「${name}」`);
+  };
+}
+
+/* ==================== 页面 4 & 5：群聊摘要简要页 + 邮件与提醒设置页 ==================== */
+function renderWechatPage() {
+  $('#workspace').innerHTML = `
+    <header class="page-head">
+      <div>
+        ${makeRansom('群聊摘要')}
+        <p class="page-desc">保留群岛原有白名单微信群完整未读摘要体验，与邮件待办并行不冲突。</p>
+      </div>
+    </header>
+    <div class="reading-scroll">
+      ${S.wechatGroups.map(g => `
+        <article class="p5-card">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+            <span class="tag">${esc(g.name)}</span>
+            ${g.tags.map(t => `<span class="tag red">${esc(t)}</span>`).join('')}
+            <span style="margin-left:auto;font:italic 11px var(--num);color:#777">${esc(g.time)}</span>
+          </div>
+          <h3 style="font-size:15px;font-weight:900;margin-bottom:6px">${esc(g.title)}</h3>
+          <p style="font-size:12.5px;line-height:1.75">${esc(g.body)}</p>
+        </article>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderSettingsPage() {
+  $('#workspace').innerHTML = `
+    <header class="page-head">
+      <div>
+        ${makeRansom('邮件与提醒')}
+        <p class="page-desc">配置 Apple Mail 监听邮箱、LLM 邮件分类提示词、默认写入列表以及「待(n)」监控范围。</p>
+      </div>
+    </header>
+    <div class="settings-scroll">
+      <div class="settings-grid">
+        <section class="setting-card">
+          <h3>Apple Mail 实时读取与权限</h3>
+          <p style="font-size:11.5px;color:var(--muted);margin-bottom:12px">通过 macOS Apple Events 增量读取 Mail.app 收件箱新邮件，无需开启完全磁盘访问权限。</p>
+          <div class="rmi-field-row"><span>自动化权限 (Mail.app)</span><span class="tag green">● 已授权</span></div>
+          <div class="rmi-field-row"><span>监听邮箱范围</span><b>工作邮箱 (iCloud)、企业邮箱 (Exchange)</b></div>
+          <div class="rmi-field-row">
+            <span>后台增量轮询间隔</span>
+            <select id="setPollSec">
+              ${[30, 45, 60, 120].map(s => `<option value="${s}" ${S.mailPollSeconds === s ? 'selected' : ''}>每 ${s} 秒</option>`).join('')}
+            </select>
+          </div>
+          <div class="rmi-field-row"><span>新邮件到达时</span><b>推入刘海显示摘要（支持添加/暂不处理/忽略）</b></div>
+        </section>
+
+        <section class="setting-card">
+          <h3>提醒事项 (EventKit) 与 待(n)</h3>
+          <p style="font-size:11.5px;color:var(--muted);margin-bottom:12px">控制刘海点击「添加到待办事项」时的默认列表，以及「需要关注 待(n)」读取的多个列表。</p>
+          <div class="rmi-field-row"><span>提醒事项权限 (EventKit)</span><span class="tag green">● 完全访问权限</span></div>
+          <div class="rmi-field-row">
+            <span>邮件待办默认插入列表</span>
+            <select id="setDefCal">
+              ${S.calendars.map(c => `<option value="${c.id}" ${S.defaultTargetCalId === c.id ? 'selected' : ''}>${esc(c.title)} (${esc(c.source)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="rmi-field-row">
+            <span>收起态刘海右翼显示 <code>待(n)</code></span>
+            <input type="checkbox" id="setCompactTodo" ${S.showTodoInCompactNotch ? 'checked' : ''} style="accent-color:var(--red);width:15px;height:15px">
+          </div>
+          <div style="margin-top:8px;font-size:11px;font-weight:800">勾选纳入「需要关注 待(n)」的多个列表：</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+            ${S.calendars.map(c => `
+              <label class="list-check-pill ${c.watchedInAttention ? 'on' : ''}" data-toggle-watch="${c.id}">
+                <i class="list-dot" style="background:${c.color}"></i><span>${esc(c.title)}</span>
+              </label>
+            `).join('')}
+          </div>
+        </section>
+
+        <section class="setting-card wide">
+          <h3>LLM 邮件分类与待办抽取提示词（复用连接与模型中的 OpenAI Responses 配置）</h3>
+          <textarea style="width:100%;min-height:92px;border:1px solid #c6c3ba;padding:10px;font-size:12px;line-height:1.6;background:#faf9f6">用中文对输入邮件进行分类（需要处理 / 待回复 / 工作通知 / 日程会议 / 账单报销 / 订阅推广），输出一句话核心摘要。若包含需要本人跟进的事项，提取为结构化待办（精炼行动标题、待办总结详情、截止时间与优先级），系统将自动附上 message://%3CMessage-ID%3E 原始邮件跳转链接。</textarea>
+        </section>
+      </div>
+    </div>
+  `;
+  $('#setPollSec').onchange = e => { S.mailPollSeconds = Number(e.target.value); showToast(`已更新轮询周期为 ${S.mailPollSeconds} 秒`); };
+  $('#setDefCal').onchange = e => { S.defaultTargetCalId = e.target.value; showToast(`默认待办列表已设为「${calById(S.defaultTargetCalId).title}」`); };
+  $('#setCompactTodo').onchange = e => { S.showTodoInCompactNotch = e.target.checked; renderNotch(); };
+}
+
+/* ==================== 模拟动作：新邮件到达刘海 & 近 N 天扫描 ==================== */
+const SIM_MAIL_POOL = [
+  {
+    senderName: '王总监 (产品部)',
+    senderEmail: 'wangzj@corp.example.com',
+    account: '企业邮箱 (Exchange)',
+    subject: '【紧急确认】大客户私有化部署报价单技术工时评估',
+    category: '需要处理',
+    summary: '华东客户要求下周一前提供私有化部署方案，需你在明天中午 12:00 前确认网关适配人天并回复邮件。',
+    body: '林工：\n\n华东某大客户希望下周一拿到私有化部署报价单。\n请帮忙评估一下客户端与内网网关鉴权改造的开发人天，明天（周五）中午 12:00 前直接回复本邮件，商务下午要汇总报价。\n\n王总监',
+    todoTitle: '评估私有化部署网关适配工时并回复王总监邮件',
+    todoDetail: '确认客户端与内网鉴权改造开发人天，明早 12:00 前邮件回复商务汇总。',
+    dueDate: '2026-12-11',
+    dueTime: '12:00',
+    priority: 'high'
+  },
+  {
+    senderName: 'GitHub Enterprise 通知',
+    senderEmail: 'noreply@git.example.com',
+    account: '工作邮箱 (iCloud)',
+    subject: '[PR #142] 请评审核心存储层 SQLite 迁移变更',
+    category: '待回复',
+    summary: '同事张工指派你 Review PR #142（涉及离线邮件表迁移脚本），希望今晚下班前给出评审意见。',
+    body: '@lingong requested your review on PR #142: feat(storage): add mail_messages & mail_todos migration.\nPlease review before 19:00 today so we can merge into release/0.6.0.',
+    todoTitle: 'Review PR #142 核心存储层 SQLite 迁移脚本',
+    todoDetail: '检查离线邮件表与去重索引幂等迁移逻辑，合入 release/0.6.0 前完成评审。',
+    dueDate: '2026-12-10',
+    dueTime: '21:30',
+    priority: 'medium'
+  }
+];
+
+function simulateIncomingMail() {
+  const tpl = SIM_MAIL_POOL[S.simCounter % SIM_MAIL_POOL.length];
+  S.simCounter += 1;
+  const id = 'm-sim-' + Date.now();
+  const msgId = `20261210.${195700 + S.simCounter}.live@corp.example.com`;
+  S.mails.unshift({
+    id,
+    messageId: msgId,
+    account: tpl.account,
+    senderName: tpl.senderName,
+    senderEmail: tpl.senderEmail,
+    time: '刚刚',
+    daysAgo: 0,
+    subject: tpl.subject,
+    category: tpl.category,
+    summary: tpl.summary,
+    body: tpl.body,
+    notchStatus: 'in_notch',
+    todos: [
+      {
+        id: 'mt-sim-' + Date.now(),
+        title: tpl.todoTitle,
+        detail: tpl.todoDetail,
+        dueDate: tpl.dueDate,
+        dueTime: tpl.dueTime,
+        priority: tpl.priority,
+        calendarId: S.defaultTargetCalId,
+        addedReminderId: null
+      }
+    ]
+  });
+  S.notchOpen = true;
+  S.notchPinned = true;
+  S.notchTab = 'all';
+  renderAll();
+  playCutin('新邮件待办！');
+}
+
+function simulateBatchScan(days) {
+  if (S.scanning) return;
+  S.page = 'mail';
+  S.scanning = true;
+  S.scanProgress = 15;
+  S.scanText = `正在从 Apple Mail 读取近 ${days} 天邮件元数据（跳过已处理 Message-ID）…`;
+  renderAll();
+
+  setTimeout(() => {
+    S.scanProgress = 58;
+    S.scanText = `发现 2 封未分类历史邮件，正在调用 LLM 分类与提取待办…`;
+    renderAll();
+  }, 600);
+
+  setTimeout(() => {
+    S.scanProgress = 100;
+    S.scanText = `分类完成！已收纳至「暂不处理 · 待手动添加」列表`;
+    const batchId = Date.now();
+    S.mails.push({
+      id: 'm-scan-' + batchId,
+      messageId: `20261206.162000.retro.${batchId}@corp.example.com`,
+      account: '企业邮箱 (Exchange)',
+      senderName: 'PMO 项目管理办',
+      senderEmail: 'pmo@corp.example.com',
+      time: `${Math.min(days, 4)} 天前`,
+      daysAgo: Math.min(days, 4),
+      subject: `【近 ${days} 天扫描归档】月度研发效能复盘材料收集`,
+      category: '需要处理',
+      summary: `近 ${days} 天历史扫描识别出未闭环事项：需提交本组自动化测试覆盖率改进小结。`,
+      body: '请各小组负责人在月中旬前提交一份 500 字以内的单元测试与自动化回归改进小结，直接回复邮件即可。',
+      notchStatus: 'deferred',
+      todos: [
+        {
+          id: 'mt-scan-' + batchId,
+          title: '提交本组单元测试与自动化回归改进小结邮件',
+          detail: '500 字以内研发效能复盘材料，回复 PMO 邮件。',
+          dueDate: '2026-12-15',
+          dueTime: '18:00',
+          priority: 'medium',
+          calendarId: S.defaultTargetCalId,
+          addedReminderId: null
+        }
+      ]
+    });
+    S.scanning = false;
+    S.mailFilter = 'deferred';
+    S.selectedMailId = 'm-scan-' + batchId;
+    renderAll();
+    showToast(`已完成近 ${days} 天邮件分类，新增待办邮件已收纳供手动确认添加`);
+  }, 1350);
+}
+
+/* ==================== 全局渲染与事件委托 ==================== */
+function renderAll() {
+  renderNotch();
+  renderSidebar();
+  switch (S.page) {
+    case 'attention': renderAttentionPage(); break;
+    case 'mail':      renderMailPage(); break;
+    case 'reminders': renderRemindersPage(); break;
+    case 'wechat':    renderWechatPage(); break;
+    case 'settings':  renderSettingsPage(); break;
+  }
+}
+
+// 刘海悬停与点击控制
+const islandEl = $('#island');
+islandEl.addEventListener('mouseenter', () => {
+  clearTimeout(hoverTimer);
+  if (!S.notchOpen) { S.notchOpen = true; renderNotch(); }
+});
+islandEl.addEventListener('mouseleave', () => {
+  if (S.notchPinned) return;
+  hoverTimer = setTimeout(() => { S.notchOpen = false; renderNotch(); }, 320);
+});
+$('#islandBar').onclick = () => {
+  S.notchPinned = !S.notchPinned;
+  S.notchOpen = true;
+  renderNotch();
+};
+$('#notchPinBtn').onclick = e => {
+  e.stopPropagation();
+  S.notchPinned = !S.notchPinned;
+  renderNotch();
+};
+$('#notchCloseBtn').onclick = e => {
+  e.stopPropagation();
+  S.notchPinned = false;
+  S.notchOpen = false;
+  renderNotch();
+};
+$('#notchTodoBtn').onclick = e => {
+  e.stopPropagation();
+  S.notchTab = S.notchTab === 'todos' ? 'all' : 'todos';
+  renderNotch();
+};
+$('#notchOpenMainBtn').onclick = () => {
+  S.notchPinned = false;
+  S.notchOpen = false;
+  S.page = S.notchTab === 'todos' ? 'reminders' : 'attention';
+  renderAll();
+};
+
+// 全局点击事件委托
+document.addEventListener('click', e => {
+  const nav = e.target.closest('[data-nav]');
+  if (nav) { S.page = nav.dataset.nav; renderAll(); return; }
+
+  const goto = e.target.closest('[data-goto]');
+  if (goto) { S.page = goto.dataset.goto; renderAll(); return; }
+
+  const ntab = e.target.closest('[data-ntab]');
+  if (ntab) { S.notchTab = ntab.dataset.ntab; renderNotch(); return; }
+
+  // 邮件三键：添加到待办事项 / 暂不处理 / 忽略 / 恢复（刘海内带 P5 盖章飞出动效）
+  function animateNotchCardThen(btnEl, stampText, fn) {
+    const card = btnEl.closest('.ncard');
+    if (!card) { fn(); return; }
+    const st = card.querySelector('.ncard-stamp');
+    if (st) st.textContent = stampText;
+    card.classList.add('leaving');
+    setTimeout(fn, 290);
+  }
+
+  const mAdd = e.target.closest('[data-mail-add]');
+  if (mAdd) {
+    e.stopPropagation();
+    animateNotchCardThen(mAdd, '已入待办', () => addMailTodosToReminders(mAdd.dataset.mailAdd));
+    return;
+  }
+
+  const mSingle = e.target.closest('[data-add-single-todo]');
+  if (mSingle) {
+    const [mid, tid] = mSingle.dataset.addSingleTodo.split(':');
+    addMailTodosToReminders(mid, tid);
+    return;
+  }
+
+  const mDefer = e.target.closest('[data-mail-defer]');
+  if (mDefer) {
+    e.stopPropagation();
+    animateNotchCardThen(mDefer, '已收纳', () => deferMailToInbox(mDefer.dataset.mailDefer));
+    return;
+  }
+
+  const mIgnore = e.target.closest('[data-mail-ignore]');
+  if (mIgnore) {
+    e.stopPropagation();
+    animateNotchCardThen(mIgnore, '已忽略', () => ignoreMail(mIgnore.dataset.mailIgnore));
+    return;
+  }
+
+  const mRestore = e.target.closest('[data-mail-restore]');
+  if (mRestore) {
+    const mail = S.mails.find(m => m.id === mRestore.dataset.mailRestore);
+    if (mail) { mail.notchStatus = 'deferred'; S.mailFilter = 'deferred'; renderAll(); showToast('已恢复到待手动处理列表'); }
+    return;
+  }
+
+  const newSub = e.target.closest('[data-new-subtodo]');
+  if (newSub) {
+    const mail = S.mails.find(m => m.id === newSub.dataset.newSubtodo);
+    if (mail) {
+      mail.todos.push({
+        id: 'mt-manual-' + Date.now(),
+        title: mail.subject,
+        detail: mail.summary,
+        dueDate: '2026-12-11',
+        dueTime: '18:00',
+        priority: 'medium',
+        calendarId: S.defaultTargetCalId,
+        addedReminderId: null
+      });
+      renderMailPage();
+    }
+    return;
+  }
+
+  // 打开 Apple Mail 原邮件弹窗
+  const openMail = e.target.closest('[data-open-mail]');
+  if (openMail) { e.stopPropagation(); openMailPreviewModal(openMail.dataset.openMail); return; }
+
+  // 切换 待(n) 监控列表（多选）
+  const watchToggle = e.target.closest('[data-toggle-watch]');
+  if (watchToggle) {
+    e.stopPropagation();
+    e.preventDefault();
+    const cal = S.calendars.find(c => c.id === watchToggle.dataset.toggleWatch);
+    if (cal) {
+      cal.watchedInAttention = !cal.watchedInAttention;
+      renderAll();
+    }
+    return;
+  }
+
+  // 需要关注左侧选择
+  const attThread = e.target.closest('[data-att-thread]');
+  if (attThread) { S.attentionThread = attThread.dataset.attThread; renderAttentionPage(); return; }
+
+  // 微信群已阅
+  const wxRead = e.target.closest('[data-wx-read]');
+  if (wxRead) {
+    const g = S.wechatGroups.find(x => x.id === wxRead.dataset.wxRead);
+    if (g) { g.unread = false; renderAll(); showToast(`已标记「${g.name}」为群岛本地已阅`); }
+    return;
+  }
+  const wxJump = e.target.closest('[data-wx-jump]');
+  if (wxJump) {
+    S.page = 'attention';
+    S.attentionThread = wxJump.dataset.wxJump;
+    S.notchOpen = false;
+    S.notchPinned = false;
+    renderAll();
+    return;
+  }
+
+  // 邮件页筛选与选邮件
+  const mf = e.target.closest('[data-mfilter]');
+  if (mf) { S.mailFilter = mf.dataset.mfilter; renderMailPage(); return; }
+
+  const selMail = e.target.closest('[data-sel-mail]');
+  if (selMail) { S.selectedMailId = selMail.dataset.selMail; renderMailPage(); return; }
+
+  // 待办事项页操作
+  const toggleRem = e.target.closest('[data-toggle-rem]');
+  if (toggleRem) { e.stopPropagation(); toggleReminderDone(toggleRem.dataset.toggleRem); return; }
+
+  const inspectRem = e.target.closest('[data-inspect-rem]');
+  if (inspectRem) {
+    S.page = 'reminders';
+    S.rmSelectionType = 'smart';
+    S.rmSmartView = 'all';
+    S.rmSelectedId = inspectRem.dataset.inspectRem;
+    S.rmInspectorOpen = true;
+    renderAll();
+    return;
+  }
+
+  const rmSmart = e.target.closest('[data-rm-smart]');
+  if (rmSmart) { S.rmSelectionType = 'smart'; S.rmSmartView = rmSmart.dataset.rmSmart; renderRemindersPage(); return; }
+
+  const rmCal = e.target.closest('[data-rm-cal]');
+  if (rmCal) { S.rmSelectionType = 'list'; S.rmSelectedCalId = rmCal.dataset.rmCal; renderRemindersPage(); return; }
+
+  const selRem = e.target.closest('[data-select-rem]');
+  if (selRem) { S.rmSelectedId = selRem.dataset.selectRem; renderRemindersPage(); return; }
+
+  const postponeRem = e.target.closest('[data-postpone-rem]');
+  if (postponeRem) {
+    e.stopPropagation();
+    const r = S.reminders.find(x => x.id === postponeRem.dataset.postponeRem);
+    if (r) { r.dueDate = '2026-12-11'; r.isOverdue = false; r.isToday = false; renderAll(); showToast(`已将「${r.title}」推迟至明天`); }
+    return;
+  }
+
+  const delRem = e.target.closest('[data-del-rem]');
+  if (delRem) {
+    e.stopPropagation();
+    const idx = S.reminders.findIndex(x => x.id === delRem.dataset.delRem);
+    if (idx >= 0) {
+      const [removed] = S.reminders.splice(idx, 1);
+      renderAll();
+      showToast(`已从提醒事项删除「${removed.title}」`, () => {
+        S.reminders.splice(idx, 0, removed);
+        renderAll();
+      });
+    }
+    return;
+  }
+
+  const qcPrio = e.target.closest('[data-qc-prio]');
+  if (qcPrio) { S.qcPriority = qcPrio.dataset.qcPrio; renderRemindersPage(); return; }
+
+  const inspPrio = e.target.closest('[data-insp-prio]');
+  if (inspPrio) {
+    const sel = S.reminders.find(r => r.id === S.rmSelectedId);
+    if (sel) { sel.priority = inspPrio.dataset.inspPrio; renderAll(); }
+    return;
+  }
+});
+
+// 邮件待办表单编辑绑定
+document.addEventListener('input', e => {
+  const f = e.target.dataset?.tdField;
+  if (!f) return;
+  const [mid, tid, key] = f.split(':');
+  const mail = S.mails.find(m => m.id === mid);
+  const td = mail?.todos.find(t => t.id === tid);
+  if (td) td[key] = e.target.value;
+});
+
+// 顶部菜单与右下角演示台
+const toggleNotchAction = () => {
+  S.notchOpen = !S.notchOpen;
+  S.notchPinned = S.notchOpen;
+  renderNotch();
+};
+$('#menuToggleIsland').onclick = toggleNotchAction;
+$('#demoToggleNotch').onclick = toggleNotchAction;
+$('#menuPushMail').onclick = simulateIncomingMail;
+$('#demoPushMail').onclick = simulateIncomingMail;
+$('#demoScan7Days').onclick = () => simulateBatchScan(7);
+$('#demoReset').onclick = () => {
+  S = createInitialState();
+  renderAll();
+  showToast('已重置全部原型演示数据');
+};
+$('#foldDockBtn').onclick = () => {
+  const dock = $('#demoDock');
+  const folded = dock.classList.toggle('folded');
+  $('#foldDockBtn').textContent = folded ? '展开 ▴' : '收起 ▾';
+};
+
+// 初始化渲染
+renderAll();
+</script>
+</body>
+</html>

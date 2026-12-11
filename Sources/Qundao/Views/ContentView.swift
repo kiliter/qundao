@@ -51,7 +51,12 @@ final class PageContainerView: NSView {
   /// 让各页面知道自己是否可见：隐藏页面暂停实时任务，重新显示时刷新输入框。
   @MainActor @Observable final class Visibility { var active: Page? }
   private let visibility = Visibility()
-  init(store: AppStore) { self.store = store; super.init(frame: .zero) }
+  init(store: AppStore) {
+    self.store = store
+    super.init(frame: .zero)
+    wantsLayer = true
+    clipsToBounds = true
+  }
   required init?(coder: NSCoder) { fatalError("不使用归档初始化") }
   @MainActor func show(_ page: Page) {
     guard page != current else { return }
@@ -109,6 +114,8 @@ final class PageContainerView: NSView {
         host = hosting
       }
       // 不用约束：拖动窗口时只给可见页面设置尺寸，隐藏页面在显示前再调整，避免全部页面跟着重新排版。
+      host.wantsLayer = true
+      host.clipsToBounds = true
       host.translatesAutoresizingMaskIntoConstraints = true
       host.autoresizingMask = []
       host.frame = bounds
@@ -120,6 +127,7 @@ final class PageContainerView: NSView {
 private struct PageRoot: View {
   let page: Page
   let visibility: PageContainerView.Visibility
+  @Environment(AppStore.self) private var store
   var body: some View {
     let active = visibility.active == page
     content(active: active).environment(\.pageActive, active)
@@ -127,6 +135,16 @@ private struct PageRoot: View {
   @ViewBuilder private func content(active: Bool) -> some View {
     switch page {
     case .attention: AttentionPage()
+    case .mail:
+      MailTodoPage(
+        mailStore: store.mailStore,
+        remindersStore: store.remindersStore,
+        onInspectReminder: { reminderID in
+          store.inspectReminder(reminderID)
+        }
+      )
+    case .reminders:
+      RemindersManagementPage(store: store.remindersStore)
     case .summary: SummaryPage()
     case .groups: GroupsPage()
     case .logs: LogsPage(active: active)
@@ -187,6 +205,7 @@ struct AttentionCard: View {
       Text(item.reason).font(.caption2).foregroundStyle(.secondary).lineLimit(compact ? 2 : nil)
       HStack {
         Button("查看原文") { store.detail = item }
+        WeChatMemoActionButton(seed: store.memoSeed(for: item), compact: true)
         if item.status == "pending" {
           Button("已处理") { store.resolve(item) }
           Button("稍后 15 分钟") { store.snooze(item) }
@@ -213,14 +232,24 @@ struct AttentionDetail: View {
           && abs($0.timestamp - item.message.timestamp) < 300000
       }
       let messages = context.contains(where: { $0.key == item.message.key }) ? context : context + [item.message]
-      ChatTranscript(messages: messages.sorted { $0.timestamp < $1.timestamp },
-                     selfID: store.activeAccount?.subjectID ?? "", highlightedID: item.message.id)
+      ChatTranscript(
+        messages: messages.sorted { $0.timestamp < $1.timestamp },
+        selfID: store.activeAccount?.subjectID ?? "",
+        highlightedID: item.message.id,
+        groupName: item.groupName,
+        onBeforeInspect: { dismiss() }
+      )
       Text(item.reason).font(.caption).foregroundStyle(.secondary)
       HStack {
         Button("标记已处理") {
           store.resolve(item)
           dismiss()
         }.buttonStyle(P5ButtonStyle(kind: .primary))
+        WeChatMemoActionButton(
+          seed: store.memoSeed(for: item),
+          compact: false,
+          onBeforeInspect: { dismiss() }
+        )
         Button("稍后提醒") {
           store.snooze(item)
           dismiss()

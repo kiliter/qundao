@@ -91,4 +91,202 @@ extension AppStore {
     attentionFlashAt = Date()
     refreshActivity()
   }
+
+  // MARK: - 上游连接健康状态（仅本机 Alpha 与 Apple Mail 允许主动探活，摘要与决策严格被动感知）
+
+  func recordUpstreamIssue(_ kind: UpstreamKind, shortStatus: String, reason: String, retryAt: Date? = nil) {
+    let trimmedStatus = shortStatus.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    let existing: UpstreamIssue?
+    switch kind {
+    case .alpha: existing = upstreamHealth.alpha
+    case .mail: existing = upstreamHealth.mail
+    case .summary: existing = upstreamHealth.summary
+    case .decision: existing = upstreamHealth.decision
+    }
+    if let existing,
+       existing.shortStatus == trimmedStatus,
+       existing.reason == trimmedReason,
+       existing.retryAt == retryAt {
+      return
+    }
+    let issue = UpstreamIssue(
+      kind: kind,
+      shortStatus: trimmedStatus,
+      reason: trimmedReason,
+      occurredAt: existing?.occurredAt ?? Date(),
+      retryAt: retryAt
+    )
+    var next = upstreamHealth
+    switch kind {
+    case .alpha: next.alpha = issue
+    case .mail: next.mail = issue
+    case .summary: next.summary = issue
+    case .decision: next.decision = issue
+    }
+    if next != upstreamHealth { upstreamHealth = next }
+  }
+
+  func clearUpstreamIssue(_ kind: UpstreamKind) {
+    var next = upstreamHealth
+    switch kind {
+    case .alpha:
+      alphaRESTFailure = nil
+      alphaSSEFailure = nil
+      guard next.alpha != nil else { return }
+      next.alpha = nil
+    case .mail:
+      guard next.mail != nil else { return }
+      next.mail = nil
+    case .summary:
+      lastSummaryFailedScope = nil
+      guard next.summary != nil else { return }
+      next.summary = nil
+    case .decision:
+      guard next.decision != nil else { return }
+      next.decision = nil
+    }
+    if next != upstreamHealth { upstreamHealth = next }
+  }
+
+  func syncMailHealthState() {
+    var next = upstreamHealth
+    next.mailEnabled = mailStore.realtimeEnabled
+    next.probingMail = mailStore.isProbingMail
+    next.mail = mailStore.realtimeEnabled ? mailStore.mailIssue : nil
+    if next != upstreamHealth { upstreamHealth = next }
+  }
+
+  func syncUpstreamConfigState() {
+    let enabled = preferences.usesJev && !jevKey.isEmpty
+    var next = upstreamHealth
+    next.decisionEnabled = enabled
+    if !enabled { next.decision = nil }
+    next.mailEnabled = mailStore.realtimeEnabled
+    next.probingMail = mailStore.isProbingMail
+    next.mail = mailStore.realtimeEnabled ? mailStore.mailIssue : nil
+    if next != upstreamHealth { upstreamHealth = next }
+  }
+
+  func setAlphaRESTFailure(_ error: Error?) {
+    if let error {
+      guard !Self.isCancellation(error) else { return }
+      setAlphaRESTFailureMessage(error.localizedDescription, shortStatus: Self.classifyAlphaShortStatus(error))
+    } else {
+      alphaRESTFailure = nil
+      reconcileAlphaHealth()
+      ensureAlphaProbeIfNeeded()
+    }
+  }
+
+  func setAlphaRESTFailureMessage(_ reason: String, shortStatus: String) {
+    alphaRESTFailure = (shortStatus, reason)
+    reconcileAlphaHealth()
+    ensureAlphaProbeIfNeeded()
+  }
+
+  func setAlphaSSEFailure(_ error: Error?) {
+    if let error {
+      guard !Self.isCancellation(error) else { return }
+      setAlphaSSEFailureMessage(error.localizedDescription)
+    } else {
+      alphaSSEFailure = nil
+      reconcileAlphaHealth()
+    }
+  }
+
+  func setAlphaSSEFailureMessage(_ reason: String) {
+    alphaSSEFailure = ("推送断开", reason)
+    reconcileAlphaHealth()
+  }
+
+  func reconcileAlphaHealth() {
+    if let rest = alphaRESTFailure {
+      recordUpstreamIssue(.alpha, shortStatus: rest.shortStatus, reason: rest.reason)
+    } else if running, let sse = alphaSSEFailure {
+      recordUpstreamIssue(.alpha, shortStatus: sse.shortStatus, reason: sse.reason)
+    } else if upstreamHealth.alpha != nil {
+      var next = upstreamHealth
+      next.alpha = nil
+      upstreamHealth = next
+    }
+  }
+
+  func updateSummaryRetryAtIfMatching(scopeKey: String, retryAt: Date?) {
+    guard lastSummaryFailedScope == scopeKey, let current = upstreamHealth.summary else { return }
+    guard current.retryAt != retryAt else { return }
+    var next = upstreamHealth
+    next.summary = UpstreamIssue(
+      kind: .summary,
+      shortStatus: current.shortStatus,
+      reason: current.reason,
+      occurredAt: current.occurredAt,
+      retryAt: retryAt
+    )
+    if next != upstreamHealth { upstreamHealth = next }
+  }
+
+  static func extractHTTPStatusCode(from message: String) -> Int? {
+    let patterns = ["（([1-5][0-9]{2})）", "\\(([1-5][0-9]{2})\\)", "HTTP\\s+([1-5][0-9]{2})"]
+    for pattern in patterns {
+      guard let regex = try? NSRegularExpression(pattern: pattern),
+            let match = regex.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
+            match.numberOfRanges > 1,
+            let range = Range(match.range(at: 1), in: message),
+            let code = Int(message[range]) else { continue }
+      return code
+    }
+    return nil
+  }
+
+  static func isCancellation(_ error: Error) -> Bool {
+    if Task.isCancelled || error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    let nsError = error as NSError
+    return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+  }
+
+  static func isTimeoutError(_ error: Error) -> Bool {
+    if let urlError = error as? URLError, urlError.code == .timedOut { return true }
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorTimedOut { return true }
+    let lower = error.localizedDescription.lowercased()
+    return lower.contains("超时") || lower.contains("timed out") || lower.contains("timeout")
+  }
+
+  static func classifyAlphaShortStatus(_ error: Error) -> String {
+    classifyAlphaShortStatus(message: error.localizedDescription, error: error)
+  }
+
+  static func classifyAlphaShortStatus(message: String, error: Error? = nil) -> String {
+    if let code = extractHTTPStatusCode(from: message), code == 401 || code == 403 {
+      return "鉴权失败"
+    }
+    if message.contains("未配置") || message.contains("请先保存 Alpha") {
+      return "未配置"
+    }
+    if let error, isTimeoutError(error) {
+      return "未连接"
+    }
+    return "未连接"
+  }
+
+  static func classifySummaryShortStatus(_ error: Error) -> String {
+    let message = error.localizedDescription
+    if let code = extractHTTPStatusCode(from: message) {
+      if code == 401 || code == 403 { return "鉴权失败" }
+      if code == 429 { return "限流" }
+    }
+    if isTimeoutError(error) { return "超时" }
+    return "连接异常"
+  }
+
+  static func classifyDecisionShortStatus(_ error: Error) -> String {
+    let message = error.localizedDescription
+    if let code = extractHTTPStatusCode(from: message) {
+      if code == 401 || code == 403 { return "鉴权失败" }
+      if code == 429 { return "限流" }
+    }
+    return "回退本地"
+  }
 }

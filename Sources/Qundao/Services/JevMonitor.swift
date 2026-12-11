@@ -28,6 +28,7 @@ import QundaoCore
   func start() {
     stop()
     if let store {
+      store.syncUpstreamConfigState()
       store.decisionStatus = store.preferences.usesJev
         ? (store.jevKey.isEmpty ? "Jev 未配置，使用本地识别" : "Jev 等待消息") : "本地识别"
     }
@@ -98,7 +99,7 @@ import QundaoCore
     do {
       store.decisionStatus = "Jev 正在判断"
       let client = JevClient(key: store.jevKey, configuration: prefs.jevConfiguration,
-        systemPrompt: prefs.jevSystemPrompt, trace: { [weak self, weak store] in
+        systemPrompt: prefs.jevSystemPrompt, session: store.urlSession, trace: { [weak self, weak store] in
         guard let self, generation == current, let store, store.messageAdmission.allows(batch.scope) else { return }
         store.log.record($0)
       })
@@ -149,16 +150,22 @@ import QundaoCore
         }
       }
       store.snapshot.decisionBatches?.removeAll { $0.id == batch.id }
+      store.clearUpstreamIssue(.decision)
       store.decisionStatus = "Jev 已连接"; store.save()
     } catch {
-      guard !Task.isCancelled, generation == current,
+      guard !AppStore.isCancellation(error), generation == current,
             store.preferences.accountID == batch.scope.account,
             let index = store.snapshot.decisionBatches?.firstIndex(where: { $0.id == batch.id }) else { return }
       let related = fallback(batch)
       store.snapshot.decisionBatches?[index].fallbackTriggered = batch.fallbackTriggered || related
       let attempts = batch.attempts + 1
+      let retryAt = Date().addingTimeInterval(min(300, pow(2, Double(min(attempts, 6))) * 5))
       store.snapshot.decisionBatches?[index].attempts = attempts
-      store.snapshot.decisionBatches?[index].retryAt = Date().addingTimeInterval(min(300, pow(2, Double(min(attempts, 6))) * 5))
+      store.snapshot.decisionBatches?[index].retryAt = retryAt
+      store.recordUpstreamIssue(.decision,
+                                shortStatus: AppStore.classifyDecisionShortStatus(error),
+                                reason: error.localizedDescription,
+                                retryAt: retryAt)
       store.decisionStatus = "Jev 暂不可用，本地识别继续"; store.error = error.localizedDescription
       store.save()
       store.log.write("警告", "Jev 整批保留重试", "群 \(EventLog.ref(batch.scope.group))；第 \(attempts) 次；\(error.localizedDescription)")

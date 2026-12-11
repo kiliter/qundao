@@ -4,7 +4,7 @@ import XCTest
 final class AppConfigTests: XCTestCase {
   func testKnownFieldTypeErrorsCannotSilentlyClearRuntimeConfiguration() {
     for source in [
-      "[alpha]\ntoken = 123", "[cpa]\napi_key = true", "[cpa]\nmodel = [\"bad\"]",
+      "[alpha]\ntoken = 123", "[cpa]\napi_key = true", "[cpa]\nbase_url = 123", "[cpa]\nmodel = [\"bad\"]",
       "[cpa]\nreasoning = false", "[cpa]\nconcurrency = \"3\"", "[cpa]\ninterval_minutes = false",
       "[jev]\napi_key = 10", "[jev]\nbase_url = 123", "[jev]\nmodel = false",
       "[jev]\nthreshold = \"0.8\"", "[rules]\nnames = \"名字\"", "[rules]\nkeywords = 1",
@@ -200,5 +200,54 @@ final class AppConfigTests: XCTestCase {
     var invalid = config; invalid.jevSystemPrompt = String(repeating: "a", count: 16_001)
     XCTAssertThrowsError(try file.save(invalid))
     XCTAssertEqual(try file.load(), config)
+  }
+
+  func testCPABaseURLRoundTripValidationAndLegacyCompatibility() throws {
+    var config = AppConfig()
+    XCTAssertNil(config.cpaBaseURL)
+    XCTAssertEqual(config.reasoning, "")
+    config.cpaBaseURL = "https://proxy.example.com/openai/v1"
+    config.model = "gpt-5.4"
+    config.reasoning = ""
+    let serialized = config.serialized()
+    XCTAssertTrue(serialized.contains(#"base_url = "https://proxy.example.com/openai/v1""#))
+    XCTAssertEqual(try AppConfig.parse(serialized), config)
+
+    var prefs = Preferences()
+    config.apply(to: &prefs)
+    XCTAssertEqual(prefs.cpaBaseURL, "https://proxy.example.com/openai/v1")
+    XCTAssertEqual(prefs.summaryConfiguration.baseURL, "https://proxy.example.com/openai/v1")
+    let migrated = AppConfig(preferences: prefs, alpha: "", cpa: "sk-test", jev: "")
+    XCTAssertEqual(migrated.cpaBaseURL, "https://proxy.example.com/openai/v1")
+
+    // 旧配置不含 base_url 且显式写过 reasoning = "low" 时保持原样兼容。
+    let legacy = try AppConfig.parse("""
+    [cpa]
+    api_key = "sk-legacy"
+    model = "gpt-5"
+    reasoning = "low"
+    """)
+    XCTAssertNil(legacy.cpaBaseURL)
+    XCTAssertEqual(legacy.reasoning, "low")
+    XCTAssertEqual(legacy.model, "gpt-5")
+
+    // 未写 reasoning 时默认为空字符串。
+    let minimal = try AppConfig.parse("""
+    [cpa]
+    api_key = "sk-new"
+    """)
+    XCTAssertEqual(minimal.reasoning, "")
+    XCTAssertNil(minimal.cpaBaseURL)
+
+    // 非法 base_url 拒绝整份配置。
+    for bad in [
+      "ftp://example.com/v1",
+      "https://user:pass@example.com/v1",
+      "https://example.com/v1?api_key=secret",
+      "https://example.com/v1#frag",
+      "not a url",
+    ] {
+      XCTAssertThrowsError(try AppConfig.parse("[cpa]\nbase_url = \"\(bad)\""), bad)
+    }
   }
 }

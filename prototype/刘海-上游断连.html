@@ -1,0 +1,1137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>群岛 · 刘海上游断连提示 高保真原型</title>
+<style>
+:root{
+  --red:#e60012;
+  --red-hi:#ff2a3d;
+  --blk:#0a0a0a;
+  --wht:#f7f5f0;
+  --gry:#8a8a8a;
+  --warn:#ffb800;
+  --warn-ink:#0a0a0a;
+  --ok:#27c95f;
+  --snap:cubic-bezier(.7,0,.2,1);
+  --pop:cubic-bezier(.3,1.6,.5,1);
+}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{
+  font:13px/1.45 -apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+  overflow:hidden;
+  color:var(--wht);
+  background:
+    radial-gradient(920px 620px at 18% 85%,#5a0a14 0,transparent 60%),
+    radial-gradient(880px 580px at 82% 20%,#24303e 0,transparent 60%),
+    #111317;
+}
+/* 方案 B：纯 P5 红黑白警戒风格切换 */
+body.theme-p5red{
+  --warn:#ffffff;
+  --warn-ink:#e60012;
+}
+
+/* 顶部 macOS 菜单栏模拟 */
+.menubar{
+  position:fixed;inset:0 0 auto;height:37px;display:flex;align-items:center;gap:20px;
+  padding:0 18px;color:#fff;font-size:13px;
+  background:rgba(0,0,0,.38);backdrop-filter:blur(28px);-webkit-backdrop-filter:blur(28px);
+  user-select:none;
+}
+.menubar .r{margin-left:auto;display:flex;gap:16px;font-variant-numeric:tabular-nums}
+
+/* 刘海外壳：贴摄像头的纯黑 */
+.island{
+  position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:10;
+  background:#000;overflow:hidden;
+  width:var(--w);height:var(--h);border-radius:0 0 var(--r) var(--r);
+  transition:width .36s var(--snap),height .36s var(--snap),border-radius .28s,box-shadow .28s;
+}
+.island.open{box-shadow:0 24px 64px rgba(0,0,0,.68)}
+/* 收起态底边微警戒线（仅断连且收起时显现） */
+.bar-hazard{
+  position:absolute;left:16px;right:16px;bottom:0;height:2.5px;border-radius:2px;
+  opacity:0;pointer-events:none;transition:opacity .25s;
+  background:repeating-linear-gradient(-55deg,var(--warn) 0 6px,#000 6px 11px);
+}
+body.theme-p5red .bar-hazard{
+  background:repeating-linear-gradient(-55deg,var(--red) 0 6px,#fff 6px 11px);
+}
+.island.has-fault:not(.open) .bar-hazard{
+  opacity:1;
+  animation:hazardPulse 2.2s ease-in-out infinite;
+}
+@keyframes hazardPulse{0%,100%{opacity:.95}50%{opacity:.45}}
+
+.bar{
+  position:relative;height:37px;display:flex;align-items:center;padding:0 8px;cursor:pointer;
+  user-select:none;
+}
+.wing{
+  flex:1;display:flex;align-items:center;justify-content:center;gap:6px;
+  white-space:nowrap;overflow:hidden;padding:0 4px;
+}
+.cam{width:176px;flex:none;height:100%}
+.emb{width:16px;height:16px;flex:none}
+.btag{
+  font:900 11px/1 -apple-system,"PingFang SC";
+  background:var(--red);color:#fff;
+  padding:3px 7px 3px 6px;transform:skewX(-14deg);
+  font-variant-numeric:tabular-nums;letter-spacing:.3px;
+  display:inline-flex;align-items:center;gap:3px;
+}
+.btag span{display:inline-block;transform:skewX(14deg)}
+.btag.retry{background:#4d4d4d}
+.btag.fault{
+  background:var(--warn);color:var(--warn-ink);
+  box-shadow:inset 0 0 0 1px rgba(0,0,0,.25);
+}
+body.theme-p5red .btag.fault{
+  background:#fff;color:var(--red);
+  box-shadow:inset 0 0 0 1.5px var(--red);
+}
+.fault-dot{
+  width:7px;height:7px;flex:none;background:var(--warn);
+  transform:rotate(45deg);box-shadow:0 0 0 1.5px #000;
+  animation:blinkSlow 1.4s ease-in-out infinite;
+}
+body.theme-p5red .fault-dot{background:var(--red);box-shadow:0 0 0 1.5px #fff}
+@keyframes blinkSlow{0%,100%{opacity:1}50%{opacity:.35}}
+
+.bnum{font:900 italic 13px/1 "Helvetica Neue",-apple-system;color:#fff;font-variant-numeric:tabular-nums}
+.bnum.zero{color:#666}
+.bnum.hot{color:var(--red);transform:scale(1.25)}
+.r-fault-badge{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:15px;height:15px;font:900 10px/1 -apple-system;
+  background:var(--warn);color:var(--warn-ink);
+  clip-path:polygon(50% 0,100% 92%,0 92%);
+  padding-top:3px;flex:none;
+}
+body.theme-p5red .r-fault-badge{background:var(--red);color:#fff}
+
+/* 展开面板 */
+.panel{position:relative;display:flex;flex-direction:column;opacity:0;transition:opacity .15s}
+.island.open .panel{opacity:1;transition-delay:.1s}
+.bg{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.bg .slash{
+  position:absolute;right:-58px;top:-28px;width:270px;height:122px;background:var(--red);
+  transform:rotate(-13deg);clip-path:polygon(18% 0,100% 0,100% 100%,0 74%);
+}
+.bg .slash2{position:absolute;right:24px;top:64px;width:110px;height:6px;background:#fff;transform:rotate(-8deg)}
+.bg .dots{
+  position:absolute;inset:0;
+  background:radial-gradient(circle,rgba(255,255,255,.07) 1.2px,transparent 1.5px) 0 0/8px 8px;
+  -webkit-mask:linear-gradient(200deg,#000 0,transparent 52%);mask:linear-gradient(200deg,#000 0,transparent 52%);
+}
+.bg .stripe{
+  position:absolute;left:-36px;bottom:26px;width:180px;height:190px;
+  background:repeating-linear-gradient(-55deg,rgba(230,0,18,.13) 0 6px,transparent 6px 16px);
+  clip-path:polygon(0 30%,100% 0,70% 100%,0 100%);
+}
+.panel>*:not(.bg):not(.cutin){position:relative}
+
+/* 头部：严格对齐原生 64px 剪报标题 */
+.head{display:flex;align-items:center;padding:0 14px;gap:8px;height:64px;flex:none}
+.ransom{display:flex;align-items:flex-end;gap:2px}
+.ransom i{font-style:normal;font-weight:900;display:inline-block;line-height:1;padding:2.5px 3.5px}
+.ransom i:nth-child(1){background:#fff;color:#000;font-size:18px;transform:rotate(-6deg)}
+.ransom i:nth-child(2){background:#000;color:#fff;font-size:14.5px;transform:rotate(4deg) translateY(-2px);outline:1.5px solid #fff}
+.ransom i:nth-child(3){background:var(--red);color:#fff;font-size:19px;transform:rotate(-3deg) translateY(1px)}
+.ransom i:nth-child(4){background:#fff;color:var(--red);font-size:15.5px;transform:rotate(7deg)}
+.star{position:relative;width:42px;height:42px;display:grid;place-items:center;flex:none}
+.star svg{position:absolute;inset:0}
+.star b{
+  position:relative;font:900 italic 16px/1 "Helvetica Neue",-apple-system;color:#fff;
+  font-variant-numeric:tabular-nums;text-shadow:2px 2px 0 #000;
+}
+.hr{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px;z-index:2}
+.hbtns{display:flex;gap:4px}
+.ib{
+  width:24px;height:20px;border:0;background:#000;color:#fff;cursor:pointer;font-size:10px;
+  clip-path:polygon(12% 0,100% 0,88% 100%,0 100%);display:grid;place-items:center;
+}
+.ib:hover,.ib.on{background:#fff;color:#000}
+.allread{
+  border:0;cursor:pointer;background:#000;color:#fff;
+  font:900 11px/1 -apple-system,"PingFang SC";padding:0 13px;height:22px;
+  clip-path:polygon(10% 0,100% 0,90% 100%,0 100%);letter-spacing:1px;
+}
+.allread:hover{background:#fff;color:var(--red)}
+.allread:disabled{opacity:.45;pointer-events:none}
+
+/* 状态条（原生 46px 区域） */
+.status-wrap{padding:0 14px;min-height:42px;display:flex;flex-direction:column;gap:5px;flex:none}
+.status{height:30px;display:flex;align-items:center;gap:8px}
+.state{
+  position:relative;display:flex;align-items:center;gap:7px;height:28px;padding:0 14px 0 10px;
+  background:#fff;color:#000;min-width:0;
+  clip-path:polygon(0 0,100% 0,96.5% 100%,0 100%);
+  animation:slam .3s var(--snap);
+}
+.state b{font:900 13px/1 -apple-system,"PingFang SC";letter-spacing:.8px;flex:none}
+.state small{
+  font-size:10.5px;color:#4d4d4d;font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.state.hot{background:var(--red);color:#fff}
+.state.hot small{color:rgba(255,255,255,.84)}
+@keyframes slam{0%{clip-path:polygon(0 0,0 0,0 100%,0 100%)}100%{clip-path:polygon(0 0,100% 0,96.5% 100%,0 100%)}}
+
+.pipe{display:flex;gap:2px;margin-left:auto;flex:none}
+.chev{
+  position:relative;height:22px;padding:0 10px 0 12px;display:inline-flex;align-items:center;gap:3px;
+  font:900 9.5px/1 -apple-system,"PingFang SC";color:#737373;background:#1e1e1e;
+  clip-path:polygon(0 0,88% 0,100% 50%,88% 100%,0 100%,12% 50%);white-space:nowrap;
+}
+.chev:first-child{padding-left:9px;clip-path:polygon(0 0,88% 0,100% 50%,88% 100%,0 100%)}
+.chev.on{background:var(--red);color:#fff}
+.chev.dim{background:#3d3d3d;color:#bfbfbf}
+.chev.warn{background:rgba(255,184,0,.22);color:var(--warn);box-shadow:inset 0 -2px 0 var(--warn)}
+body.theme-p5red .chev.warn{background:#2d090d;color:#ff6b78;box-shadow:inset 0 -2px 0 var(--red)}
+.meter{height:3px;background:#242424;transform:skewX(-30deg);overflow:hidden;margin-bottom:4px}
+.meter i{display:block;height:100%;background:var(--red);transition:width .2s linear}
+
+/* ========== 新增：上游连接异常模块（P5 警戒风格） ========== */
+.upstream-panel{
+  margin:2px 14px 8px;
+  background:#111113;
+  border:1.5px solid rgba(255,184,0,.55);
+  box-shadow:4px 4px 0 rgba(255,184,0,.92);
+  position:relative;overflow:hidden;flex:none;
+  animation:alertIn .28s var(--snap);
+}
+body.theme-p5red .upstream-panel{
+  border-color:rgba(230,0,18,.85);
+  box-shadow:4px 4px 0 var(--red),-2px -2px 0 rgba(255,255,255,.9);
+}
+@keyframes alertIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+
+.upstream-stripe{
+  height:4px;
+  background:repeating-linear-gradient(-55deg,var(--warn) 0 7px,#111 7px 14px);
+}
+body.theme-p5red .upstream-stripe{
+  background:repeating-linear-gradient(-55deg,var(--red) 0 7px,#fff 7px 14px);
+}
+
+.up-head{
+  display:flex;align-items:center;gap:6px;padding:7px 10px 6px;
+  border-bottom:1px solid #222;
+}
+.up-badge{
+  font:900 10px/1 -apple-system,"PingFang SC";
+  background:var(--warn);color:var(--warn-ink);
+  padding:3px 7px;clip-path:polygon(8% 0,100% 0,92% 100%,0 100%);
+  letter-spacing:.6px;flex:none;
+}
+body.theme-p5red .up-badge{background:var(--red);color:#fff}
+
+.up-title{font:900 11.5px/1.2 -apple-system,"PingFang SC";color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.up-toggle{
+  margin-left:auto;border:0;background:#1f1f22;color:#bbb;cursor:pointer;
+  font:800 10px/1 -apple-system,"PingFang SC";padding:4px 7px;
+  clip-path:polygon(8% 0,100% 0,92% 100%,0 100%);flex:none;
+}
+.up-toggle:hover{background:#fff;color:#000}
+
+/* 三路状态矩阵条（始终一眼看清 消息/摘要/决策） */
+.up-matrix{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:5px;
+  padding:7px 10px 6px;
+}
+.up-pill{
+  display:flex;align-items:center;gap:5px;padding:5px 7px;
+  background:#1a1a1d;border:1px solid #2a2a2e;
+  font-size:10.5px;min-width:0;cursor:pointer;transition:background .15s,border-color .15s;
+}
+.up-pill:hover{background:#242428}
+.up-pill.is-fault{
+  background:rgba(255,184,0,.12);border-color:rgba(255,184,0,.65);
+}
+body.theme-p5red .up-pill.is-fault{
+  background:rgba(230,0,18,.18);border-color:var(--red);
+}
+.up-pill.is-off{opacity:.55}
+.up-pill .dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--ok)}
+.up-pill.is-fault .dot{
+  border-radius:0;transform:rotate(45deg);background:var(--warn);
+}
+body.theme-p5red .up-pill.is-fault .dot{background:var(--red);box-shadow:0 0 0 1px #fff}
+.up-pill.is-off .dot{background:#666}
+.up-pill .lbl{font-weight:900;color:#fff;white-space:nowrap}
+.up-pill .st{margin-left:auto;font-size:9.5px;font-weight:800;color:#8c8c8c;white-space:nowrap}
+.up-pill.is-fault .st{color:var(--warn)}
+body.theme-p5red .up-pill.is-fault .st{color:#ff6b78}
+.up-pill.is-ok .st{color:#6dd98e}
+
+/* 异常明细列表 */
+.up-details{
+  padding:2px 10px 8px;display:flex;flex-direction:column;gap:6px;
+  max-height:190px;overflow-y:auto;scrollbar-width:thin;
+}
+.up-row{
+  background:#18181b;border-left:3px solid var(--warn);
+  padding:7px 8px;display:flex;flex-direction:column;gap:5px;
+}
+body.theme-p5red .up-row{border-left-color:var(--red)}
+.up-row-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.up-row-name{font:900 11px/1 -apple-system,"PingFang SC";color:#fff}
+.up-policy{
+  font:800 9px/1 -apple-system,"PingFang SC";padding:2px 5px;
+  background:#252529;color:#a8a8b0;letter-spacing:.3px;
+}
+.up-policy.probe{background:rgba(39,201,95,.14);color:#6dd98e}
+.up-policy.passive{background:rgba(255,184,0,.14);color:#ffd056}
+body.theme-p5red .up-policy.passive{background:rgba(255,255,255,.12);color:#e5e5e5}
+.up-time{margin-left:auto;font:700 9.5px/1 -apple-system;color:#7a7a82;font-variant-numeric:tabular-nums}
+.up-reason{font-size:10.8px;line-height:1.45;color:#d6d6dc;word-break:break-word}
+.up-actions{display:flex;align-items:center;gap:6px;margin-top:1px}
+.up-btn{
+  border:0;cursor:pointer;font:900 10px/1 -apple-system,"PingFang SC";
+  padding:5px 9px;clip-path:polygon(6% 0,100% 0,94% 100%,0 100%);
+  background:#2a2a30;color:#fff;letter-spacing:.4px;
+}
+.up-btn:hover{background:#fff;color:#000}
+.up-btn.primary{background:var(--warn);color:var(--warn-ink)}
+body.theme-p5red .up-btn.primary{background:var(--red);color:#fff}
+.up-btn.primary:hover{background:#fff;color:#000}
+.up-btn:disabled{opacity:.5;cursor:wait}
+.up-hint{font-size:9.5px;color:#8a8a94;margin-left:auto}
+
+/* 收起为单行紧凑条时的样式 */
+.upstream-panel.compact .up-matrix,
+.upstream-panel.compact .up-details{display:none}
+.upstream-panel.compact .up-head{border-bottom:0;padding:6px 10px}
+
+/* ========== 群卡片列表（对齐原生 NotchThreadRow） ========== */
+.list{
+  flex:1 1 auto;min-height:0;overflow-y:auto;
+  padding:6px 20px 14px 16px;display:flex;flex-direction:column;gap:14px;
+  scrollbar-width:none;
+}
+.list::-webkit-scrollbar{display:none}
+.card{
+  position:relative;cursor:pointer;color:#111;padding:12px 16px 12px 18px;
+  transition:transform .18s var(--pop),opacity .25s,max-height .3s,padding .3s,margin .3s;
+  max-height:600px;flex:none;
+}
+.card::before{
+  content:"";position:absolute;inset:0;background:var(--wht);
+  transform:skewX(-5deg) rotate(var(--rot,0deg));
+  box-shadow:5px 5px 0 var(--red);transition:background .15s,box-shadow .18s;
+}
+.card:nth-child(even){--rot:.6deg}.card:nth-child(odd){--rot:-.5deg}
+.card>*{position:relative}
+.card:hover{transform:translateX(-4px);color:#fff}
+.card:hover::before{background:#000;box-shadow:7px 7px 0 var(--red),-3px -3px 0 #fff}
+.card:hover .older{color:#9a9a9a}
+.card:hover .e{color:#eee}
+.card.updating::after{
+  content:"";position:absolute;inset:0;transform:skewX(-5deg);pointer-events:none;
+  background:linear-gradient(100deg,transparent 30%,rgba(230,0,18,.22) 50%,transparent 70%) 0 0/250% 100%;
+  animation:scan 1.1s linear infinite;
+}
+@keyframes scan{from{background-position:150% 0}to{background-position:-50% 0}}
+.card.leaving{animation:cut .36s var(--snap) forwards}
+@keyframes cut{0%{clip-path:polygon(0 0,100% 0,100% 100%,0 100%)}100%{clip-path:polygon(100% 0,100% 0,100% 100%,100% 100%);transform:translateX(30px)}}
+.card.gone{max-height:0;padding-top:0;padding-bottom:0;margin-top:-14px;opacity:0}
+.stamp{
+  position:absolute;right:20px;top:50%;font:900 22px/1 -apple-system,"PingFang SC";
+  color:var(--red);border:3px solid var(--red);padding:4px 10px;
+  transform:translateY(-50%) rotate(-12deg) scale(2);opacity:0;z-index:3;pointer-events:none;
+}
+.leaving .stamp{animation:stamp .2s var(--pop) forwards}
+@keyframes stamp{to{transform:translateY(-50%) rotate(-12deg) scale(1);opacity:1}}
+.top{display:flex;align-items:center;gap:9px;height:28px}
+.av{
+  width:28px;height:28px;flex:none;display:grid;place-items:center;
+  font:900 13.5px/1 -apple-system,"PingFang SC";background:#000;color:#fff;
+  clip-path:polygon(10% 0,100% 6%,90% 100%,0 92%);
+}
+.card:hover .av{background:var(--red)}
+.name{font:900 13.5px/1 -apple-system,"PingFang SC";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.num{font:900 italic 11px/1 "Helvetica Neue",-apple-system;background:var(--red);color:#fff;padding:2.5px 7px;transform:skewX(-14deg)}
+.upd{display:none;font:900 10px/1 -apple-system,"PingFang SC";color:var(--red);letter-spacing:1px;white-space:nowrap;align-items:center;gap:4px}
+.updating .upd{display:flex}
+.upd i{width:6px;height:6px;background:var(--red);transform:rotate(45deg);animation:blink .5s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.sp{flex:1}
+.right{position:relative;min-width:74px;height:24px;display:flex;align-items:center;justify-content:flex-end}
+.time{font:800 italic 11px/1 "Helvetica Neue",-apple-system;color:#666;font-variant-numeric:tabular-nums}
+.read{
+  position:absolute;right:-4px;border:0;cursor:pointer;background:var(--red);color:#fff;
+  font:900 11px/1 -apple-system,"PingFang SC";padding:5px 14px 5px 11px;
+  clip-path:polygon(0 0,88% 0,100% 50%,88% 100%,0 100%,8% 50%);
+  opacity:0;pointer-events:none;transform:translateX(8px);transition:.15s var(--snap);white-space:nowrap;letter-spacing:1px;
+}
+.read:hover{background:#fff;color:#000}
+.card:hover .time{opacity:0}
+.card:hover .read{opacity:1;pointer-events:auto;transform:none}
+.entries{margin-top:8px;display:flex;flex-direction:column;gap:7px}
+.e{font-size:11.8px;line-height:1.58;color:#111}
+.multi .e{padding-left:10px;border-left:3px solid #000}
+.multi .e:first-child{border-left-color:var(--red)}
+.card:hover .multi .e{border-left-color:#595959}
+.card:hover .multi .e:first-child{border-left-color:var(--red)}
+.e.older{color:#666}
+.et{display:flex;align-items:center;gap:6px;font:800 italic 10px/1.4 "Helvetica Neue",-apple-system;color:#808080}
+.new{font:900 9px/1 -apple-system;background:#000;color:#fff;padding:1.5px 5px;transform:skewX(-14deg) rotate(-3deg);letter-spacing:1px}
+.card:hover .new{background:var(--red)}
+.tags{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.tag{font:900 10px/1 -apple-system,"PingFang SC";padding:3px 7px;letter-spacing:.4px}
+.k-at{background:var(--red);color:#fff;transform:rotate(-3deg);clip-path:polygon(4% 0,100% 0,96% 100%,0 100%)}
+.k-re{background:#000;color:#fff;transform:rotate(2deg)}
+.card:hover .k-re{background:#fff;color:#000}
+.more{border:0;background:none;cursor:pointer;font:900 10.5px/1 -apple-system,"PingFang SC";color:var(--red);text-align:left;padding:2px 0 0}
+
+.empty{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:12px;padding:20px 16px 26px;min-height:132px;
+}
+.empty .big{
+  font:900 24px/1 -apple-system,"PingFang SC";background:#fff;color:#000;
+  padding:6px 14px;transform:rotate(-4deg);box-shadow:6px 6px 0 var(--red);
+}
+.empty small{color:#999;font-size:11px;text-align:center}
+
+.foot{
+  height:38px;display:flex;align-items:center;padding:0 16px;font-size:10.5px;color:#999;
+  border-top:2px solid #1c1c1c;flex:none;gap:8px;
+}
+.foot a{
+  color:#fff;text-decoration:none;font:900 11px/1 -apple-system,"PingFang SC";
+  background:var(--red);padding:0 12px;height:22px;display:inline-flex;align-items:center;gap:4px;
+  clip-path:polygon(8% 0,100% 0,92% 100%,0 100%);
+}
+.foot a:hover{filter:brightness(1.12)}
+
+/* 新关注插播 */
+.cutin{
+  position:absolute;left:-10%;right:-10%;top:42%;height:60px;z-index:5;pointer-events:none;
+  display:none;align-items:center;justify-content:center;
+  background:var(--red);transform:rotate(-8deg);box-shadow:0 0 0 6px #000,0 0 0 9px #fff;
+}
+.cutin b{font:900 26px/1 -apple-system,"PingFang SC";color:#fff;letter-spacing:4px;text-shadow:3px 3px 0 #000}
+.cutin.show{display:flex;animation:cutin 1.4s var(--snap) forwards}
+@keyframes cutin{0%{transform:translateX(-110%) rotate(-8deg)}18%,78%{transform:translateX(0) rotate(-8deg)}100%{transform:translateX(110%) rotate(-8deg)}}
+
+/* Toast（原型交互反馈） */
+.toast{
+  position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);
+  background:#111;color:#fff;border:1.5px solid var(--warn);box-shadow:4px 4px 0 var(--red);
+  padding:8px 14px;font:700 12px/1.4 -apple-system,"PingFang SC";opacity:0;pointer-events:none;
+  transition:opacity .2s,transform .2s;z-index:50;white-space:nowrap;
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+/* ========== 演示控制台（左下 + 右下分栏，避免挡住刘海） ========== */
+.ctl{
+  position:fixed;right:18px;bottom:18px;width:332px;max-height:calc(100vh - 80px);overflow-y:auto;
+  padding:14px 15px;background:#f7f5f0;color:#111;box-shadow:6px 6px 0 var(--red);
+  font-size:12px;z-index:20;
+}
+.ctl-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;padding-bottom:6px;border-bottom:2px solid #111}
+.ctl-head strong{font:900 13px/1 -apple-system,"PingFang SC"}
+.ctl-head span{font:800 10px/1 -apple-system;background:#111;color:#fff;padding:3px 6px}
+.ctl h4{font:900 11.5px/1 -apple-system,"PingFang SC";margin:11px 0 6px;display:flex;align-items:center;gap:6px}
+.ctl h4 .tag-mini{font:800 9.5px/1 -apple-system;padding:2px 5px;background:#e4e1da;color:#444}
+.ctl h4 .tag-mini.ok{background:#d7f5e1;color:#0e6f30}
+.ctl h4 .tag-mini.no{background:#ffe5b4;color:#8a4f00}
+.seg{display:flex;flex-wrap:wrap;gap:5px}
+.seg button{
+  border:0;padding:4.5px 8px;background:#e4e1da;color:#111;font:700 11px/1.2 -apple-system,"PingFang SC";
+  cursor:pointer;transition:background .12s,color .12s;
+}
+.seg button:hover{background:#d4d0c7}
+.seg button.on{background:#111;color:#fff}
+.seg button.on-warn{background:#ffb800;color:#000}
+.seg button.on-red{background:var(--red);color:#fff}
+.ctl label{display:flex;gap:6px;align-items:center;margin-top:5px;cursor:pointer;font-size:11.5px}
+.range-row{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11.5px}
+.range-row input{flex:1}
+.ctl .rule-box{
+  margin-top:10px;padding:8px 9px;background:#161618;color:#e6e6eb;font-size:11px;line-height:1.5;
+  border-left:3px solid var(--red);
+}
+.ctl .rule-box b{color:#ffb800}
+
+/* 左侧防封号探活审计面板（证明绝不对 CPA / Jev 探活） */
+.audit{
+  position:fixed;left:18px;bottom:18px;width:296px;
+  padding:12px 14px;background:rgba(16,16,20,.92);color:#e8e8ee;
+  border:1.5px solid #2e2e36;box-shadow:5px 5px 0 rgba(0,0,0,.55);
+  font-size:11.5px;z-index:20;backdrop-filter:blur(12px);
+}
+.audit h4{font:900 12px/1 -apple-system,"PingFang SC";margin-bottom:8px;display:flex;align-items:center;gap:6px}
+.audit h4 i{width:7px;height:7px;background:var(--ok);display:inline-block;border-radius:50%}
+.audit-grid{display:grid;grid-template-columns:1fr auto;gap:5px 10px;font-variant-numeric:tabular-nums;margin-bottom:8px}
+.audit-grid .k{color:#a8a8b4}
+.audit-grid .v{font-weight:900;color:#fff}
+.audit-grid .v.zero{color:#6dd98e}
+.audit-log{
+  background:#09090b;border:1px solid #24242b;padding:6px 8px;height:86px;overflow-y:auto;
+  font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b8b8c4;
+}
+.audit-log div{margin-bottom:3px}
+.audit-log .t{color:#666;margin-right:4px}
+.audit-log .ok{color:#6dd98e}
+.audit-log .warn{color:#ffb800}
+
+body.rm *,body.rm *::before,body.rm *::after{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<div class="menubar">
+  <b></b><b>Finder</b><span>文件</span><span>编辑</span><span>显示</span><span>前往</span>
+  <div class="r"><span>Wi‑Fi</span><span>周三 15:42</span></div>
+</div>
+
+<!-- 群岛刘海 -->
+<div class="island" id="island" style="--w:260px;--h:37px;--r:14px">
+  <div class="bar" id="bar" title="悬停展开，点击固定或收起">
+    <div class="wing" id="wingL"></div>
+    <div class="cam"></div>
+    <div class="wing" id="wingR"></div>
+    <div class="bar-hazard"></div>
+  </div>
+  <div class="panel" id="panel">
+    <div class="bg"><div class="dots"></div><div class="stripe"></div><div class="slash"></div><div class="slash2"></div></div>
+    <div class="head">
+      <div class="ransom" aria-label="需要关注"><i>需</i><i>要</i><i>关</i><i>注</i></div>
+      <div class="star">
+        <svg viewBox="0 0 42 42"><polygon fill="#000" stroke="#fff" stroke-width="1.8" points="21,1 26,13 39,11 29,21 37,34 24,29 19,41 15,28 3,30 11,20 4,8 16,12"/></svg>
+        <b id="total">0</b>
+      </div>
+      <div class="hr">
+        <div class="hbtns">
+          <button class="ib" id="pin" title="固定刘海">◆</button>
+          <button class="ib" id="close" title="收起刘海">▲</button>
+        </div>
+        <button class="allread" id="readAll">一键已阅</button>
+      </div>
+    </div>
+
+    <div class="status-wrap">
+      <div class="status" id="status"></div>
+      <div class="meter" id="meter"><i></i></div>
+    </div>
+
+    <!-- 上游连接异常区（全正常时隐藏） -->
+    <div id="upstreamSlot"></div>
+
+    <div class="list" id="list"></div>
+    <div class="foot">
+      <span id="foot"></span>
+      <span class="sp"></span>
+      <a href="#" id="openMain">打开主窗口 ▶</a>
+    </div>
+    <div class="cutin" id="cutin"><b>有人找你！</b></div>
+  </div>
+</div>
+
+<!-- 左下：探活策略审计（直观验证防封号边界） -->
+<div class="audit">
+  <h4><i></i>探活行为实时计数（防封号验证）</h4>
+  <div class="audit-grid">
+    <span class="k">消息源 · Alpha 主动探活次数</span><span class="v" id="probeAlphaCount">0</span>
+    <span class="k">摘要模型 · CPA 主动探活次数</span><span class="v zero">0（严格禁止）</span>
+    <span class="k">决策模型 · Jev 主动探活次数</span><span class="v zero">0（严格禁止）</span>
+  </div>
+  <div class="audit-log" id="auditLog"></div>
+</div>
+
+<!-- 右下：交互控制台 -->
+<div class="ctl">
+  <div class="ctl-head">
+    <strong>原型控制台 · 上游断连演示</strong>
+    <span id="stateBadge">已展开</span>
+  </div>
+
+  <h4>快捷场景</h4>
+  <div class="seg" id="presets"></div>
+
+  <h4>消息源 · Alpha <span class="tag-mini ok">允许探活</span></h4>
+  <div class="seg" id="alphaCtl"></div>
+
+  <h4>摘要模型 · CPA <span class="tag-mini no">严禁探活 · 被动感知</span></h4>
+  <div class="seg" id="cpaCtl"></div>
+
+  <h4>决策模型 · Jev <span class="tag-mini no">严禁探活 · 被动感知</span></h4>
+  <div class="seg" id="jevCtl"></div>
+
+  <h4>叠加运行阶段</h4>
+  <div class="seg" id="phases"></div>
+
+  <h4>配色方案对比（选你更喜欢的）</h4>
+  <div class="seg" id="themes"></div>
+
+  <h4>视图与数据</h4>
+  <div class="seg" id="datasets"></div>
+  <label><input type="checkbox" id="toggleOpen" checked> 保持刘海展开（取消勾选可体验收起态悬停）</label>
+  <label><input type="checkbox" id="rm"> 减少动态效果</label>
+  <div class="range-row">
+    <span>展开宽度</span>
+    <input type="range" id="widthRange" min="360" max="600" step="10" value="440">
+    <b id="widthVal">440px</b>
+  </div>
+
+  <div class="rule-box">
+    <b>设计要点确认：</b><br>
+    1. 收起态：有上游断连时左翼亮出警示斜签（如「消息断开 / 摘要断开 / 2项断开」）与底边警戒条；点击或悬停展开。<br>
+    2. 展开态：三路状态灯一字排开，异常项给出原因、检测方式与对应动作；全正常时整块隐藏不占空间。<br>
+    3. <b>防封号边界</b>：仅 Alpha 定时同步/手动重连探活；CPA 与 Jev 绝不发探活请求，仅由真实调用失败触发、真实调用成功（或更新配置）自动恢复。
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const nowHM = () => {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+};
+
+const SRC = {
+  three: [
+    {id:"g1",n:"产品研发群",e:[
+      ["15:42","张工确认明天 10:00 评审接口方案，需要你补充鉴权流程图并在会前发到群里。",[["找你","at"]]],
+      ["14:05","测试反馈签名页在 iPad 上错位，已定位为字体缓存问题，今晚出修复包。",[]],
+      ["11:20","周会改到周四下午，议题包括灰度发布计划和下季度排期。",[]]
+    ]},
+    {id:"g2",n:"项目交付对接",e:[
+      ["14:58","客户要求本周五前给出部署清单，@所有人 确认各自负责模块的上线时间。",[["@所有人","at"],["需回应","re"]]]
+    ]},
+    {id:"g3",n:"运维值班",e:[
+      ["13:10","凌晨数据库连接超时告警两次，已临时扩容连接池，今天继续观察。",[]]
+    ]}
+  ],
+  empty: []
+};
+
+const ALPHA_STATES = {
+  ok:      {label:"正常", fault:false, summary:"在线", reason:""},
+  refused: {label:"连接拒绝", fault:true, summary:"未连接", reason:"无法连接 127.0.0.1:9527（本地 Alpha 服务未启动或端口拒绝）", since:"15:39"},
+  auth:    {label:"令牌失效", fault:true, summary:"鉴权失败", reason:"Alpha REST 返回 401，请检查访问令牌是否已更新", since:"15:40"},
+  sse:     {label:"推送断开", fault:true, summary:"推送断开", reason:"实时 SSE 推送已中断（正在退避重连，30s 补查兜底中）", since:"15:41"}
+};
+const CPA_STATES = {
+  ok:      {label:"正常", fault:false, summary:"正常", reason:""},
+  timeout: {label:"连接超时", fault:true, summary:"超时", reason:"上次摘要请求超时（cpa.bgp.kiliter.cn 无响应），任务已保留待退避重试", since:"15:38", retry:"24s"},
+  auth:    {label:"401 鉴权", fault:true, summary:"鉴权失败", reason:"CPA 返回 401/403，请检查 API Key 或模型权限", since:"15:35"},
+  rate:    {label:"429 限流", fault:true, summary:"限流", reason:"CPA 返回 429 请求频率或额度受限，已暂停推进并在下轮重试", since:"15:41", retry:"45s"}
+};
+const JEV_STATES = {
+  ok:      {label:"正常", fault:false, summary:"正常", reason:""},
+  timeout: {label:"不可达(已回退)", fault:true, summary:"回退本地", reason:"决策服务连接失败，已自动回退本地规则继续识别；待批将在 35s 后随队列重试", since:"15:40", retry:"35s"},
+  auth:    {label:"401/配额不足", fault:true, summary:"鉴权失败", reason:"OpenRouter / TypeSafe 返回 401 或额度不足，已暂用本地识别", since:"15:37"},
+  disabled:{label:"未启用(纯本地)", fault:false, off:true, summary:"本地模式", reason:""}
+};
+const PHASES = {
+  idle:"空闲", buffer:"缓冲中", jev:"Jev 判断", cpa:"AI摘要", retry:"失败重试", attention:"新关注"
+};
+
+let S = {
+  phase: "idle",
+  data: "three",
+  groups: JSON.parse(JSON.stringify(SRC.three)),
+  unfolded: {},
+  open: true,
+  pinned: true,
+  width: 440,
+  theme: "amber", // amber | p5red
+  upCompact: false,
+  alpha: "refused",
+  cpa: "ok",
+  jev: "ok",
+  probingAlpha: false,
+  probeCount: 0,
+  t0: Date.now()
+};
+
+function logAudit(msg, cls = "") {
+  const el = $("#auditLog");
+  const row = document.createElement("div");
+  row.innerHTML = `<span class="t">${nowHM()}</span><span class="${cls}">${esc(msg)}</span>`;
+  el.prepend(row);
+}
+
+let toastTimer;
+function showToast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function getFaults() {
+  const list = [];
+  if (ALPHA_STATES[S.alpha].fault) list.push({key:"alpha", short:"消息", name:"消息来源 · Alpha", policy:"probe", ...ALPHA_STATES[S.alpha]});
+  if (CPA_STATES[S.cpa].fault)     list.push({key:"cpa",   short:"摘要", name:"摘要模型 · CPA",   policy:"passive", ...CPA_STATES[S.cpa]});
+  if (JEV_STATES[S.jev].fault)     list.push({key:"jev",   short:"决策", name:"决策模型 · Jev",   policy:"passive", ...JEV_STATES[S.jev]});
+  return list;
+}
+
+const totalCount = () => S.groups.reduce((a, g) => a + g.e.length, 0);
+const bufLeft = () => 8 - ((Date.now() - S.t0) / 1000) % 8;
+
+function compactFaultText(faults) {
+  if (faults.length === 0) return null;
+  if (faults.length === 1) return `${faults[0].short}断开`;
+  if (faults.length === 3) return "上游全断";
+  return `${faults.length}项断开`;
+}
+
+function emblemSVG(phase, hasFault) {
+  const isP5Red = S.theme === "p5red";
+  let fill = "#3d3d3d";
+  let stroke = "#fff";
+  if (hasFault && (phase === "idle" || phase === "retry")) {
+    fill = isP5Red ? "#e60012" : "#ffb800";
+    stroke = isP5Red ? "#fff" : "#000";
+  } else if (phase === "retry") {
+    fill = "#8c8c8c";
+  } else if (phase !== "idle") {
+    fill = "#e60012";
+  }
+  const active = phase !== "idle" && phase !== "attention";
+  const dur = phase === "cpa" ? "0.9s" : phase === "jev" ? "1.4s" : phase === "retry" ? "3s" : "2.4s";
+  const dir = phase === "retry" ? "-360" : "360";
+  const anim = active ? `<animateTransform attributeName="transform" type="rotate" from="0 8 8" to="${dir} 8 8" dur="${dur}" repeatCount="indefinite"/>` : "";
+  return `<svg class="emb" viewBox="0 0 16 16"><g>${anim}<polygon points="8,0 10.1,5.9 16,8 10.1,10.1 8,16 5.9,10.1 0,8 5.9,5.9" fill="${fill}" stroke="${stroke}" stroke-width="1"/></g></svg>`;
+}
+
+function renderBar() {
+  const faults = getFaults();
+  const hasFault = faults.length > 0;
+  const p = S.phase;
+  const phaseLab = {buffer:`${Math.ceil(bufLeft())}s`, jev:"Jev", cpa:"AI", retry:"12s", attention:"+1"}[p];
+
+  let leftHTML = emblemSVG(p, hasFault);
+  if (!S.open) {
+    if (p === "attention") {
+      leftHTML += `<span class="btag"><span>+1</span></span>`;
+    } else if (hasFault && (p === "idle" || p === "retry")) {
+      leftHTML += `<span class="btag fault"><span>${compactFaultText(faults)}</span></span>`;
+    } else if (phaseLab) {
+      leftHTML += `<span class="btag ${p === "retry" ? "retry" : ""}"><span>${phaseLab}</span></span>`;
+      if (hasFault) leftHTML += `<span class="fault-dot" title="${compactFaultText(faults)}"></span>`;
+    }
+  }
+  $("#wingL").innerHTML = leftHTML;
+
+  const n = totalCount();
+  const pinDot = S.pinned ? `<svg width="8" height="8" viewBox="0 0 16 16"><polygon points="8,0 10,6 16,8 10,10 8,16 6,10 0,8 6,6" fill="#e60012"/></svg>` : "";
+  // 当正在执行正常任务且同时有上游断开时，右翼也给个紧凑警示三角，绝不漏看
+  const rFault = (!S.open && hasFault && p !== "idle" && p !== "retry")
+    ? `<span class="r-fault-badge" title="${compactFaultText(faults)}">!</span>` : "";
+  $("#wingR").innerHTML = `${pinDot}<span class="bnum ${n ? "" : "zero"} ${p === "attention" ? "hot" : ""}">${n || "—"}</span>${rFault}`;
+}
+
+let lastPhaseKey = "";
+function renderStatus() {
+  const p = S.phase;
+  const usesJev = S.jev !== "disabled";
+  const plateMap = {
+    idle:      ["空闲", "全部处理完毕 · 上次摘要 15:42", false],
+    buffer:    ["缓冲中", `3 条 · ${bufLeft().toFixed(1)}s 后提交`, true],
+    jev:       [usesJev ? "Jev 判断" : "本地识别", "产品研发群 判断中", true],
+    cpa:       ["AI摘要", "产品研发群 · 42 条未读 · 第 1 次请求", true],
+    retry:     ["失败重试", "12s 后重试 · 进度未推进", false],
+    attention: ["新关注", "已生成新的关注内容", true]
+  };
+  const [title, detail, hot] = plateMap[p];
+  const key = `${p}|${S.jev}|${S.cpa}`;
+  const stBuf = p === "buffer";
+  const stJev = p === "jev";
+  const stCpa = p === "cpa";
+  const jevWarn = JEV_STATES[S.jev].fault && !stJev;
+  const cpaWarn = CPA_STATES[S.cpa].fault && !stCpa;
+
+  if (key !== lastPhaseKey) {
+    lastPhaseKey = key;
+    $("#status").innerHTML = `
+      <div class="state ${hot ? "hot" : ""}"><b>${title}</b><small>${detail}</small></div>
+      <div class="pipe">
+        <span class="chev ${stBuf ? "on" : ""}">缓冲中</span>
+        <span class="chev ${stJev ? "on" : jevWarn ? "warn" : ""}">${usesJev ? (jevWarn ? "Jev !" : "Jev 判断") : "本地识别"}</span>
+        <span class="chev ${stCpa ? "on" : cpaWarn ? "warn" : (p === "retry" ? "dim" : "")}">${cpaWarn ? "AI !" : "AI摘要"}</span>
+      </div>`;
+  } else {
+    const sm = $("#status .state small");
+    if (sm) sm.textContent = detail;
+  }
+  $("#meter").style.visibility = p === "buffer" ? "visible" : "hidden";
+  $("#meter i").style.width = `${(bufLeft() / 8) * 100}%`;
+}
+
+function renderUpstream() {
+  const slot = $("#upstreamSlot");
+  const faults = getFaults();
+  if (faults.length === 0) {
+    slot.innerHTML = "";
+    return;
+  }
+  const a = ALPHA_STATES[S.alpha], c = CPA_STATES[S.cpa], j = JEV_STATES[S.jev];
+  const pill = (key, title, st) => {
+    const cls = st.fault ? "is-fault" : st.off ? "is-off" : "is-ok";
+    return `<div class="up-pill ${cls}" data-focus-up="${key}" title="点击定位说明">
+      <i class="dot"></i><span class="lbl">${title}</span><span class="st">${st.summary}</span>
+    </div>`;
+  };
+  const headText = faults.length === 1
+    ? `${faults[0].name} 连接异常`
+    : `${faults.length} 个上游服务连接异常（${faults.map(f => f.short).join(" / ")}）`;
+
+  const rows = faults.map(f => {
+    const policyTag = f.policy === "probe"
+      ? `<span class="up-policy probe">可主动探活</span>`
+      : `<span class="up-policy passive">不探活 · 按真实请求感知</span>`;
+    let actions = "";
+    if (f.key === "alpha") {
+      actions = `
+        <button class="up-btn primary" data-probe-alpha ${S.probingAlpha ? "disabled" : ""}>
+          ${S.probingAlpha ? "探测中…" : "立即探活重连"}
+        </button>
+        <button class="up-btn" data-open-conn="Alpha">检查连接</button>
+        <span class="up-hint">每 5s 同步会话自动检测</span>`;
+    } else if (f.key === "cpa") {
+      actions = `
+        <button class="up-btn" data-open-conn="CPA">连接与模型</button>
+        <button class="up-btn" data-sim-recover="cpa" title="仅原型演示：模拟真实摘要请求成功">模拟下次摘要成功</button>
+        <span class="up-hint">${f.retry ? `${f.retry} 后随任务重试` : "下次摘要成功自动恢复"}</span>`;
+    } else {
+      actions = `
+        <button class="up-btn" data-open-conn="Jev">决策配置</button>
+        <button class="up-btn" data-sim-recover="jev" title="仅原型演示：模拟真实决策请求成功">模拟下次决策成功</button>
+        <span class="up-hint">已由本地规则兜底</span>`;
+    }
+    return `<div class="up-row">
+      <div class="up-row-top">
+        <span class="up-row-name">${f.name}</span>
+        ${policyTag}
+        <span class="up-time">${f.since} 失败</span>
+      </div>
+      <div class="up-reason">${esc(f.reason)}</div>
+      <div class="up-actions">${actions}</div>
+    </div>`;
+  }).join("");
+
+  slot.innerHTML = `
+    <div class="upstream-panel ${S.upCompact ? "compact" : ""}">
+      <div class="upstream-stripe"></div>
+      <div class="up-head">
+        <span class="up-badge">上游断连</span>
+        <span class="up-title">${headText}</span>
+        <button class="up-toggle" id="toggleUpCompact">${S.upCompact ? "展开详情 ▾" : "收起详情 ▴"}</button>
+      </div>
+      <div class="up-matrix">
+        ${pill("alpha", "消息", a)}
+        ${pill("cpa", "摘要", c)}
+        ${pill("jev", "决策", j)}
+      </div>
+      <div class="up-details">${rows}</div>
+    </div>`;
+}
+
+function renderList() {
+  const n = totalCount();
+  $("#total").textContent = n;
+  $("#readAll").disabled = S.groups.length === 0;
+  $("#foot").textContent = `待阅 ${n} · ${S.groups.length} 个群`;
+  if (!S.groups.length) {
+    $("#list").innerHTML = `<div class="empty"><div class="big">全部清空</div><small>白名单群有与你相关的新动向，会第一时间出现在这里</small></div>`;
+    return;
+  }
+  $("#list").innerHTML = S.groups.map(g => {
+    const unfolded = !!S.unfolded[g.id];
+    const shown = unfolded ? g.e : g.e.slice(0, 1);
+    const older = g.e.length - 1;
+    const multi = unfolded && g.e.length > 1;
+    const upd = S.phase === "cpa" && g.id === "g1";
+    return `<div class="card ${upd ? "updating" : ""}" data-id="${g.id}">
+      <div class="top">
+        <div class="av">${esc(g.n[0])}</div>
+        <span class="name">${esc(g.n)}</span>
+        ${g.e.length > 1 ? `<span class="num">×${g.e.length}</span>` : ""}
+        <span class="upd"><i></i>更新中</span>
+        <span class="sp"></span>
+        <span class="right">
+          <span class="time">${g.e[0][0]}</span>
+          <button class="read" data-read="${g.id}">本群已阅</button>
+        </span>
+      </div>
+      <div class="entries ${multi ? "multi" : ""}">
+        ${shown.map((x, i) => `
+          <div class="e ${i ? "older" : ""}">
+            ${multi ? `<div class="et">${i === 0 ? '<span class="new">NEW</span>' : ""}${x[0]}</div>` : ""}
+            ${esc(x[1])}
+            ${x[2].length ? `<div class="tags">${x[2].map(t => `<span class="tag k-${t[1]}">${t[0]}</span>`).join("")}</div>` : ""}
+          </div>`).join("")}
+        ${older > 0 ? `<button class="more" data-fold="${g.id}">${unfolded ? "▲ 收起较早摘要" : `▶ 还有 ${older} 条较早摘要`}</button>` : ""}
+      </div>
+      <div class="stamp">已阅</div>
+    </div>`;
+  }).join("");
+}
+
+function layout() {
+  const isl = $("#island");
+  const faults = getFaults();
+  isl.classList.toggle("has-fault", faults.length > 0);
+  $("#pin").classList.toggle("on", S.pinned);
+  $("#toggleOpen").checked = S.open;
+  $("#stateBadge").textContent = S.open ? (S.pinned ? "已固定展开" : "悬停展开") : "收起态";
+
+  if (!S.open) {
+    isl.classList.remove("open");
+    const active = S.phase !== "idle" || faults.length > 0;
+    isl.style.setProperty("--w", (active ? 328 : 260) + "px");
+    isl.style.setProperty("--h", "37px");
+    isl.style.setProperty("--r", "14px");
+    renderBar();
+    return;
+  }
+  isl.classList.add("open");
+  isl.style.setProperty("--w", S.width + "px");
+  isl.style.setProperty("--r", "22px");
+  renderBar();
+  // 先给内容自然测量，再限制不超过视口高度
+  requestAnimationFrame(() => {
+    const head = 64;
+    const statusH = $(".status-wrap").offsetHeight;
+    const upH = $("#upstreamSlot").offsetHeight;
+    const listNatural = $("#list").scrollHeight;
+    const foot = 38;
+    const desired = 37 + head + statusH + upH + listNatural + foot;
+    const maxH = Math.max(260, innerHeight - 36);
+    isl.style.setProperty("--h", Math.min(desired, maxH) + "px");
+  });
+}
+
+function renderControls() {
+  const presets = [
+    ["all_ok", "全部正常"],
+    ["alpha_only", "仅消息断开"],
+    ["cpa_only", "仅摘要断开"],
+    ["jev_only", "仅决策断开"],
+    ["models_down", "摘要+决策断开"],
+    ["all_down", "三路全断"]
+  ];
+  $("#presets").innerHTML = presets.map(([k, v]) => `<button data-preset="${k}">${v}</button>`).join("");
+  $("#alphaCtl").innerHTML = Object.entries(ALPHA_STATES).map(([k, v]) =>
+    `<button class="${S.alpha === k ? (v.fault ? "on-warn" : "on") : ""}" data-alpha="${k}">${v.label}</button>`).join("");
+  $("#cpaCtl").innerHTML = Object.entries(CPA_STATES).map(([k, v]) =>
+    `<button class="${S.cpa === k ? (v.fault ? "on-warn" : "on") : ""}" data-cpa="${k}">${v.label}</button>`).join("");
+  $("#jevCtl").innerHTML = Object.entries(JEV_STATES).map(([k, v]) =>
+    `<button class="${S.jev === k ? (v.fault ? "on-warn" : "on") : ""}" data-jev="${k}">${v.label}</button>`).join("");
+  $("#phases").innerHTML = Object.entries(PHASES).map(([k, v]) =>
+    `<button class="${S.phase === k ? "on-red" : ""}" data-phase="${k}">${v}</button>`).join("");
+  $("#themes").innerHTML = [
+    ["amber", "方案 A：警戒黄黑（强烈区分红）"],
+    ["p5red", "方案 B：纯 P5 红黑白警戒"]
+  ].map(([k, v]) => `<button class="${S.theme === k ? "on" : ""}" data-theme="${k}">${v}</button>`).join("");
+  $("#datasets").innerHTML = [
+    ["three", "有待阅群 (3)"],
+    ["empty", "无待阅内容 (空态)"]
+  ].map(([k, v]) => `<button class="${S.data === k ? "on" : ""}" data-data="${k}">${v}</button>`).join("");
+  $("#probeAlphaCount").textContent = S.probeCount;
+}
+
+function renderAll() {
+  document.body.classList.toggle("theme-p5red", S.theme === "p5red");
+  renderControls();
+  renderStatus();
+  renderUpstream();
+  renderList();
+  layout();
+}
+
+function playCutin() {
+  const c = $("#cutin");
+  c.classList.remove("show");
+  void c.offsetWidth;
+  c.classList.add("show");
+}
+
+function probeAlpha() {
+  if (S.probingAlpha) return;
+  S.probingAlpha = true;
+  S.probeCount += 1;
+  logAudit("→ 主动探活 Alpha: GET /api/v1/accounts", "warn");
+  renderAll();
+  setTimeout(() => {
+    S.probingAlpha = false;
+    // 演示：令牌失效仍提示需改配置；连接拒绝/推送断开则模拟探活成功恢复
+    if (S.alpha === "auth") {
+      logAudit("✕ Alpha 返回 401：令牌无效，仍需在连接页更新", "warn");
+      showToast("探活返回 401：请前往「连接与模型」更新 Alpha 令牌");
+    } else {
+      S.alpha = "ok";
+      logAudit("✓ Alpha 探活成功（200 OK），消息源状态已恢复", "ok");
+      showToast("Alpha 探活成功，消息源已恢复在线");
+    }
+    renderAll();
+  }, 700);
+}
+
+// 交互绑定
+const isl = $("#island");
+let closeTimer;
+isl.onmouseenter = () => {
+  clearTimeout(closeTimer);
+  if (!S.open) { S.open = true; layout(); }
+};
+isl.onmouseleave = () => {
+  if (S.pinned) return;
+  closeTimer = setTimeout(() => { S.open = false; layout(); }, 350);
+};
+$("#bar").onclick = () => {
+  if (S.pinned) { S.pinned = false; S.open = false; }
+  else { S.pinned = true; S.open = true; }
+  layout();
+};
+$("#pin").onclick = () => { S.pinned = !S.pinned; layout(); };
+$("#close").onclick = () => { S.pinned = false; S.open = false; layout(); };
+$("#openMain").onclick = e => { e.preventDefault(); showToast("将打开主窗口「需要关注」页"); };
+
+$("#readAll").onclick = () => {
+  const cs = [...document.querySelectorAll(".card")];
+  cs.forEach((c, i) => setTimeout(() => c.classList.add("leaving"), i * 70));
+  setTimeout(() => { S.groups = []; renderAll(); }, cs.length * 70 + 380);
+};
+
+$("#list").addEventListener("click", e => {
+  const r = e.target.closest("[data-read]");
+  if (r) {
+    e.stopPropagation();
+    const card = r.closest(".card");
+    card.classList.add("leaving");
+    setTimeout(() => card.classList.add("gone"), 280);
+    setTimeout(() => { S.groups = S.groups.filter(g => g.id !== r.dataset.read); renderAll(); }, 520);
+    return;
+  }
+  const f = e.target.closest("[data-fold]");
+  if (f) {
+    e.stopPropagation();
+    S.unfolded[f.dataset.fold] = !S.unfolded[f.dataset.fold];
+    renderList();
+    layout();
+  }
+});
+
+$("#upstreamSlot").addEventListener("click", e => {
+  if (e.target.closest("#toggleUpCompact")) {
+    S.upCompact = !S.upCompact;
+    renderUpstream();
+    layout();
+    return;
+  }
+  if (e.target.closest("[data-probe-alpha]")) {
+    probeAlpha();
+    return;
+  }
+  const conn = e.target.closest("[data-open-conn]");
+  if (conn) {
+    showToast(`将打开主窗口「连接与模型」→ ${conn.dataset.openConn} 配置区`);
+    return;
+  }
+  const rec = e.target.closest("[data-sim-recover]");
+  if (rec) {
+    const k = rec.dataset.simRecover;
+    if (k === "cpa") {
+      S.cpa = "ok";
+      logAudit("✓ 真实 CPA 摘要请求成功，自动清除异常（未做探活）", "ok");
+      showToast("真实摘要任务已成功，CPA 异常自动清除");
+    } else if (k === "jev") {
+      S.jev = "ok";
+      logAudit("✓ 真实 Jev 决策批次成功，自动清除异常（未做探活）", "ok");
+      showToast("真实决策任务已成功，Jev 异常自动清除");
+    }
+    renderAll();
+  }
+});
+
+document.addEventListener("click", e => {
+  const d = e.target.dataset;
+  if (d.preset) {
+    if (d.preset === "all_ok")      { S.alpha = "ok"; S.cpa = "ok"; S.jev = "ok"; }
+    if (d.preset === "alpha_only")  { S.alpha = "refused"; S.cpa = "ok"; S.jev = "ok"; }
+    if (d.preset === "cpa_only")    { S.alpha = "ok"; S.cpa = "timeout"; S.jev = "ok"; }
+    if (d.preset === "jev_only")    { S.alpha = "ok"; S.cpa = "ok"; S.jev = "timeout"; }
+    if (d.preset === "models_down") { S.alpha = "ok"; S.cpa = "rate"; S.jev = "timeout"; }
+    if (d.preset === "all_down")    { S.alpha = "refused"; S.cpa = "timeout"; S.jev = "auth"; }
+    S.upCompact = false;
+    logAudit(`切换演示场景：${e.target.textContent}`);
+    renderAll();
+  }
+  if (d.alpha) {
+    S.alpha = d.alpha;
+    if (ALPHA_STATES[d.alpha].fault) logAudit(`消息源异常：${ALPHA_STATES[d.alpha].summary}`, "warn");
+    else logAudit("消息源状态正常", "ok");
+    renderAll();
+  }
+  if (d.cpa) {
+    S.cpa = d.cpa;
+    if (CPA_STATES[d.cpa].fault) logAudit(`真实 CPA 摘要失败：${CPA_STATES[d.cpa].summary}（不触发探活）`, "warn");
+    else logAudit("CPA 摘要已恢复正常", "ok");
+    renderAll();
+  }
+  if (d.jev) {
+    S.jev = d.jev;
+    if (JEV_STATES[d.jev].fault) logAudit(`真实 Jev 决策失败：${JEV_STATES[d.jev].summary}（不触发探活，回退本地）`, "warn");
+    else logAudit(`Jev 状态：${JEV_STATES[d.jev].label}`, "ok");
+    renderAll();
+  }
+  if (d.phase) {
+    S.phase = d.phase;
+    S.t0 = Date.now();
+    renderAll();
+    if (d.phase === "attention" && S.open) playCutin();
+  }
+  if (d.theme) {
+    S.theme = d.theme;
+    renderAll();
+  }
+  if (d.data) {
+    S.data = d.data;
+    S.groups = JSON.parse(JSON.stringify(SRC[d.data]));
+    S.unfolded = {};
+    renderAll();
+  }
+});
+
+$("#toggleOpen").onchange = e => {
+  S.open = e.target.checked;
+  S.pinned = e.target.checked;
+  layout();
+};
+$("#rm").onchange = e => document.body.classList.toggle("rm", e.target.checked);
+$("#widthRange").oninput = e => {
+  S.width = Number(e.target.value);
+  $("#widthVal").textContent = S.width + "px";
+  layout();
+};
+
+setInterval(() => {
+  if (S.phase === "buffer") {
+    renderBar();
+    if (S.open) renderStatus();
+  }
+}, 200);
+
+// 初始审计提示
+logAudit("原型已就绪：CPA / Jev 严禁主动探活，仅被动记录真实调用结果", "ok");
+logAudit("初始演示：消息来源 Alpha 连接拒绝（可在右下角切换任意组合）", "warn");
+renderAll();
+</script>
+</body>
+</html>

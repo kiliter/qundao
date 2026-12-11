@@ -97,6 +97,33 @@ public struct Digest: Identifiable, Codable, Equatable {
     self.evidence = evidence
   }
 }
+public enum DockVisibilityMode: String, Codable, Equatable, CaseIterable, Sendable, Identifiable {
+  case followWindow = "followWindow"
+  case alwaysVisible = "alwaysVisible"
+  case alwaysHidden = "alwaysHidden"
+
+  public var id: String { rawValue }
+
+  public var displayTitle: String {
+    switch self {
+    case .followWindow: return "跟随主窗口（推荐）"
+    case .alwaysVisible: return "始终显示在 Dock"
+    case .alwaysHidden: return "始终隐藏 Dock 图标"
+    }
+  }
+
+  public var detailDescription: String {
+    switch self {
+    case .followWindow:
+      return "打开主窗口时在 Dock 显示，关闭主窗口时隐藏 Dock 图标并在后台继续运行（刘海与菜单栏常驻，不退出进程）。"
+    case .alwaysVisible:
+      return "始终在 Dock 栏保留群岛图标；关闭主窗口后不会退出进程，仍可在后台持续监听。"
+    case .alwaysHidden:
+      return "始终隐藏 Dock 图标；关闭主窗口后在后台继续运行，可通过菜单栏图标或顶部刘海重新打开主窗口。"
+    }
+  }
+}
+
 public struct Preferences: Codable, Equatable {
   public var accountID = ""
   public var selectedGroups: Set<String> = []
@@ -104,8 +131,17 @@ public struct Preferences: Codable, Equatable {
   public var semanticEnabled = true
   public var names: [String] = []
   public var keywords: [String] = []
+  public var cpaBaseURL: String?
   public var model = ""
-  public var reasoning = "low"
+  public var reasoning = ""
+  public var summaryConfiguration: SummaryConfiguration {
+    let trimmedBaseURL = cpaBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return SummaryConfiguration(
+      baseURL: trimmedBaseURL.isEmpty ? SummaryConfiguration.defaultBaseURL : trimmedBaseURL,
+      model: model,
+      reasoning: reasoning
+    )
+  }
   // 可选字段兼容旧版状态；缺省或空白时使用内置提示词。
   public var cpaSystemPrompt: String?
   public var jevSystemPrompt: String?
@@ -118,9 +154,19 @@ public struct Preferences: Codable, Equatable {
   public var autoExpand = true
   public var dndUntil: Date?
   public var autoStart = false
-  // 旧状态没有此字段时继续显示 Dock 图标。
+  // 旧状态没有此字段时继续保留可解码性；新增 dockVisibilityMode 默认跟随主窗口。
   public var hideDockIcon: Bool?
   public var hidesDockIcon: Bool { hideDockIcon ?? false }
+  public var dockVisibilityMode: DockVisibilityMode?
+  public var effectiveDockVisibilityMode: DockVisibilityMode {
+    if let dockVisibilityMode {
+      return dockVisibilityMode
+    }
+    if hideDockIcon == true {
+      return .alwaysHidden
+    }
+    return .followWindow
+  }
   // 可选字段保证旧版状态可以直接读取；宽度为空时使用适配屏幕的默认值。
   public var whitelistVersion: Int? = 2
   public var previousSelectedGroups: Set<String>?

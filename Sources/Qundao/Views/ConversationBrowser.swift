@@ -10,17 +10,34 @@ struct ConversationRow: Identifiable {
   let related: Bool
   let unreadState: ConversationUnreadState
   var countLabel = "条关注"
+  var avatarText: String? = nil
+  var timeTextOverride: String? = nil
+  var isTodoSpecial = false
 }
 
 /// 调用方必须明确小点的含义，避免将微信未读误当成本地待阅。
 enum ConversationUnreadState {
   case attention(Int)
   case wechat(Int?)
+  case todoCount(Int)
+  case todoSplit(today: Int, total: Int)
 
   var count: Int? {
     switch self {
     case .attention(let count): return count
     case .wechat(let count): return count
+    case .todoCount(let count): return count
+    case .todoSplit(_, let total): return total
+    }
+  }
+  var shouldDisplayBadge: Bool {
+    switch self {
+    case .todoCount, .todoSplit:
+      return true
+    case .attention(let count):
+      return count > 0
+    case .wechat(let count):
+      return (count ?? 0) > 0
     }
   }
   var badgeText: String {
@@ -28,12 +45,16 @@ enum ConversationUnreadState {
     switch self {
     case .attention: return number
     case .wechat: return "微信 \(number)"
+    case .todoCount: return "待(\(number))"
+    case .todoSplit(let today, let total): return "今 \(today) | 待 \(total)"
     }
   }
   var description: String {
     switch self {
     case .attention(let count): return "本群 \(count) 条待阅关注"
     case .wechat(let count): return "微信未读 \(count ?? 0) 条，来自 Alpha"
+    case .todoCount(let count): return "指定提醒事项列表共 \(count) 项未完成待办"
+    case .todoSplit(let today, let total): return "今日必做 \(today) 项，指定列表共 \(total) 项未完成待办"
     }
   }
 }
@@ -45,16 +66,25 @@ struct ConversationBrowser<Detail: View>: View {
   @Binding var search: String
   let emptyTitle: String
   var compact = false
+  var searchPlaceholder: String? = nil
+  var matchPreviewInSearch = false
+  var footerUnit = "个群聊"
+  var rowContextMenu: ((ConversationRow) -> AnyView)? = nil
   @FocusState private var listFocused: Bool
   @ViewBuilder var detail: (String) -> Detail
   private var filtered: [ConversationRow] {
-    rows.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+    rows.filter { row in
+      guard !search.isEmpty else { return true }
+      if row.name.localizedCaseInsensitiveContains(search) { return true }
+      if matchPreviewInSearch && row.preview.localizedCaseInsensitiveContains(search) { return true }
+      return false
+    }
   }
   var body: some View {
     let filtered = self.filtered
     HSplitView {
       VStack(spacing: 0) {
-        SearchBox(placeholder: compact ? "群聊" : "搜索群聊", text: $search).padding(compact ? 6 : 12)
+        SearchBox(placeholder: searchPlaceholder ?? (compact ? "群聊" : "搜索群聊"), text: $search).padding(compact ? 6 : 12)
         Divider()
         if filtered.isEmpty {
           P5EmptyState(title: search.isEmpty ? emptyTitle : "没有匹配的群聊",
@@ -64,10 +94,18 @@ struct ConversationBrowser<Detail: View>: View {
             ScrollView {
               LazyVStack(spacing: 8) {
                 ForEach(filtered) { row in
-                  Button { selection = row.id; listFocused = true } label: {
+                  let rowButton = Button { selection = row.id; listFocused = true } label: {
                     ConversationListRow(row: row, selected: selection == row.id, compact: compact)
-                  }.buttonStyle(.plain).id(row.id)
-                    .accessibilityAddTraits(selection == row.id ? .isSelected : [])
+                  }
+                  .buttonStyle(.plain)
+                  .id(row.id)
+                  .accessibilityAddTraits(selection == row.id ? .isSelected : [])
+
+                  if let rowContextMenu {
+                    rowButton.contextMenu { rowContextMenu(row) }
+                  } else {
+                    rowButton
+                  }
                 }
               }.padding(.horizontal, 12).padding(.vertical, 12)
             }
@@ -81,7 +119,7 @@ struct ConversationBrowser<Detail: View>: View {
           }
         }
         Divider()
-        Text("\(filtered.count) 个群聊").font(.caption2).foregroundStyle(.secondary)
+        Text("\(filtered.count) \(footerUnit)").font(.caption2).foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .leading).padding(12)
       }.frame(minWidth: compact ? 100 : 225, idealWidth: compact ? 115 : 250, maxWidth: compact ? 150 : 260, maxHeight: .infinity)
         .background(P5.mainPaper)
@@ -169,13 +207,24 @@ private struct ConversationListRow: View {
   let compact: Bool
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
-      if !compact { GroupAvatar(name: row.name, size: 31, selected: selected) }
+      if !compact {
+        GroupAvatar(
+          name: row.avatarText ?? row.name,
+          size: 31,
+          selected: selected
+        )
+      }
       VStack(alignment: .leading, spacing: 8) {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
           Text(row.name).font(.system(size: compact ? 11 : 12, weight: .bold)).lineLimit(1)
           Spacer(minLength: 0)
-          Text(row.date, format: .dateTime.hour().minute()).font(.system(size: 9)).monospacedDigit()
-            .foregroundStyle(selected ? .white.opacity(0.8) : P5.secondary)
+          if let overrideText = row.timeTextOverride {
+            Text(overrideText).font(.system(size: 9, weight: .semibold)).monospacedDigit()
+              .foregroundStyle(selected ? .white.opacity(0.85) : P5.secondary)
+          } else {
+            Text(row.date, format: .dateTime.hour().minute()).font(.system(size: 9)).monospacedDigit()
+              .foregroundStyle(selected ? .white.opacity(0.8) : P5.secondary)
+          }
         }
         Text(String(row.preview.prefix(140)).replacingOccurrences(of: "\n", with: " "))
           .font(.system(size: 11)).lineSpacing(3).lineLimit(2)
@@ -184,7 +233,18 @@ private struct ConversationListRow: View {
           Text("\(row.count) \(row.countLabel)").font(.system(size: 9))
             .foregroundStyle(selected ? .white.opacity(0.8) : P5.secondary)
           Spacer(minLength: 2)
-          if let unread = row.unreadState.count, unread > 0 {
+          if case .todoSplit(let today, let total) = row.unreadState {
+            P5SplitTodoBadge(
+              todayCount: today,
+              totalCount: total,
+              fontSize: 9.2,
+              horizontalPadding: 4.5,
+              verticalPadding: 1.8,
+              onDarkBackground: selected
+            )
+            .help(row.unreadState.description)
+            .accessibilityLabel(row.unreadState.description)
+          } else if row.unreadState.shouldDisplayBadge {
             Text(row.unreadState.badgeText).font(P5.numeral(10))
               .padding(.horizontal, 5).padding(.vertical, 2)
               .foregroundStyle(selected ? P5.red : .white)
@@ -199,7 +259,21 @@ private struct ConversationListRow: View {
     }.padding(.horizontal, 12).padding(.vertical, compact ? 10 : 14)
       .frame(maxWidth: .infinity, alignment: .leading)
       .foregroundStyle(selected ? .white : P5.ink)
-      .background { if selected { P5Slant(slant: 0.022).fill(P5.red) } }
+      .background {
+        if selected {
+          if row.isTodoSpecial {
+            ZStack {
+              P5Slant(slant: 0.022).fill(P5.red).offset(x: 3, y: 3)
+              P5Slant(slant: 0.022).fill(P5.ink)
+            }
+          } else {
+            P5Slant(slant: 0.022).fill(P5.red)
+          }
+        } else if row.isTodoSpecial {
+          Rectangle().fill(Color.white)
+            .overlay(Rectangle().stroke(P5.ink, lineWidth: 1.4))
+        }
+      }
       .contentShape(Rectangle())
   }
 }

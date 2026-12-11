@@ -72,12 +72,15 @@ final class CoreTests: XCTestCase {
     q.complete()
     XCTAssertEqual(q.next(now: t.addingTimeInterval(18)), "h")
   }
-  func testCatalogURLPreservesQuery() {
-    let u = try! ModelCatalog.requestURL(
-      URL(string: "https://cpa.bgp.kiliter.cn/v1/models?route=a&client_version=old")!)
-    let q = URLComponents(url: u, resolvingAgainstBaseURL: false)!.queryItems!
-    XCTAssertEqual(q.filter { $0.name == "client_version" }.count, 1)
-    XCTAssertTrue(q.contains { $0.name == "route" && $0.value == "a" })
+  func testCatalogURLNormalizesStandardOpenAIEndpoints() throws {
+    XCTAssertEqual(try ModelCatalog.requestURL().absoluteString, "https://api.openai.com/v1/models")
+    XCTAssertEqual(try ModelCatalog.requestURL(baseURL: "https://api.openai.com").absoluteString,
+                   "https://api.openai.com/v1/models")
+    XCTAssertEqual(try ModelCatalog.requestURL(baseURL: "https://proxy.example.com/openai/v1/").absoluteString,
+                   "https://proxy.example.com/openai/v1/models")
+    XCTAssertEqual(try ModelCatalog.requestURL(baseURL: "https://proxy.example.com/openai/v1/responses").absoluteString,
+                   "https://proxy.example.com/openai/v1/models")
+    XCTAssertThrowsError(try ModelCatalog.requestURL(baseURL: "https://api.openai.com/v1/models?route=a"))
   }
   func testNativeCatalogCapabilities() throws {
     let json =

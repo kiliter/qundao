@@ -42,6 +42,10 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>连接本机 Alpha 微信消息服务，读取你选择的账号消息。</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>读取并同步你指定的提醒事项列表，展示未完成待办并将你确认的邮件待办写入提醒事项。</string>
+<key>NSRemindersUsageDescription</key><string>读取并同步你指定的提醒事项列表，展示未完成待办并将你确认的邮件待办写入提醒事项。</string>
+<key>NSAppleEventsUsageDescription</key><string>连接本机 Apple「邮件」读取收件箱邮件，用于本地引导下的 AI 邮件分类、待办提取与原邮件跳转。</string>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleTypeRole</key><string>Viewer</string><key>CFBundleURLName</key><string>cn.kiliter.qundao</string><key>CFBundleURLSchemes</key><array><string>qundao</string></array></dict></array>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST

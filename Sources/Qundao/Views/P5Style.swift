@@ -1,3 +1,4 @@
+import AppKit
 import QundaoCore
 import SwiftUI
 
@@ -5,6 +6,8 @@ import SwiftUI
 /// 只用系统图形绘制，不引用游戏素材。
 enum P5 {
   static let red = Color(red: 0.902, green: 0, blue: 0.071)
+  static let warn = Color(red: 1.0, green: 0.722, blue: 0.0)
+  static let ok = Color(red: 0.153, green: 0.788, blue: 0.373)
   static let paper = Color(red: 0.969, green: 0.961, blue: 0.941)
   static let ink = Color(red: 0.067, green: 0.067, blue: 0.067)
   static let dark = Color(white: 0.11)
@@ -220,5 +223,175 @@ struct P5Tags: View {
       }
       if tags.count > 3 { Text("+\(tags.count - 3)").font(P5.heavy(10)).foregroundStyle(P5.grey) }
     }.accessibilityElement(children: .combine)
+  }
+}
+
+/// 黑黄警戒斜纹条：用于收起态底边（2.5pt）与展开态上游告警卡顶边（4pt）。
+struct P5HazardStripe: View {
+  var stripeWidth: CGFloat = 7
+  var gapWidth: CGFloat = 7
+  var background: Color = Color(red: 0.067, green: 0.067, blue: 0.067)
+  var body: some View {
+    Canvas(rendersAsynchronously: true) { context, size in
+      guard size.width > 0, size.height > 0 else { return }
+      context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(background))
+      let period = max(2, stripeWidth + gapWidth)
+      let slant = size.height * 0.7
+      var x: CGFloat = -slant - period
+      while x < size.width + slant + period {
+        var stripe = Path()
+        stripe.move(to: CGPoint(x: x, y: size.height))
+        stripe.addLine(to: CGPoint(x: x + stripeWidth, y: size.height))
+        stripe.addLine(to: CGPoint(x: x + stripeWidth + slant, y: 0))
+        stripe.addLine(to: CGPoint(x: x + slant, y: 0))
+        stripe.closeSubpath()
+        context.fill(stripe, with: .color(P5.warn))
+        x += period
+      }
+    }
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
+/// 紧凑警戒黄三角角标（运行中叠加断连时显示在右翼计数旁）。
+struct P5AlertTriangle: View {
+  var size: CGFloat = 15
+  var body: some View {
+    ZStack {
+      P5TriangleShape()
+        .fill(P5.warn)
+      Text("!")
+        .font(P5.heavy(max(8, size * 0.66)))
+        .foregroundStyle(.black)
+        .offset(y: size * 0.1)
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
+  }
+}
+
+private struct P5TriangleShape: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+    path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.92))
+    path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.92))
+    path.closeSubpath()
+    return path
+  }
+}
+
+/// V2 标志性 `[今 N | 待 M]` 双拼分裂战术徽章：
+/// - 左半（今日必做，含逾期）：`todayCount > 0` 为炙热红底白字 `今 N`；`todayCount == 0 && totalCount > 0` 为清零绿底白字 `今 ✓`；双 0 时为沉静暗灰 `今 0`。
+/// - 右半（全部未完成）：纸白底黑字 `待 M`（可随激活态翻黑）。
+struct P5SplitTodoBadge: View {
+  let todayCount: Int
+  let totalCount: Int
+  var fontSize: CGFloat = 9.5
+  var horizontalPadding: CGFloat = 5.0
+  var verticalPadding: CGFloat = 2.0
+  var onDarkBackground: Bool = true
+  var highlighted: Bool = false
+
+  static func leftLabel(todayCount: Int, totalCount: Int) -> String {
+    if todayCount > 0 { return "今 \(todayCount)" }
+    if totalCount > 0 { return "今 ✓" }
+    return "今 0"
+  }
+
+  static func rightLabel(totalCount: Int) -> String {
+    "待 \(totalCount)"
+  }
+
+  private var leftBackground: Color {
+    if todayCount > 0 { return P5.red }
+    if totalCount > 0 { return Color(red: 0.086, green: 0.639, blue: 0.290) }
+    return onDarkBackground ? Color(white: 0.18) : Color(white: 0.88)
+  }
+
+  private var leftForeground: Color {
+    if todayCount > 0 || totalCount > 0 { return .white }
+    return onDarkBackground ? Color(white: 0.56) : Color(white: 0.42)
+  }
+
+  private var rightBackground: Color {
+    if highlighted { return P5.ink }
+    if todayCount == 0 && totalCount == 0 && onDarkBackground {
+      return Color(white: 0.12)
+    }
+    return P5.paper
+  }
+
+  private var rightForeground: Color {
+    if highlighted { return .white }
+    if todayCount == 0 && totalCount == 0 && onDarkBackground {
+      return Color(white: 0.52)
+    }
+    return P5.ink
+  }
+
+  private var borderColor: Color {
+    if highlighted { return .white }
+    if todayCount == 0 && totalCount == 0 && onDarkBackground {
+      return Color(white: 0.24)
+    }
+    return .black
+  }
+
+  private var hasDropShadow: Bool {
+    highlighted || todayCount > 0 || totalCount > 0 || !onDarkBackground
+  }
+
+  private var shadowColor: Color {
+    if highlighted { return P5.red }
+    return onDarkBackground ? P5.red.opacity(0.88) : P5.ink
+  }
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Text(Self.leftLabel(todayCount: todayCount, totalCount: totalCount))
+        .font(.system(size: fontSize, weight: .black))
+        .monospacedDigit()
+        .lineLimit(1)
+        .foregroundStyle(leftForeground)
+        .padding(.leading, horizontalPadding + 1.2)
+        .padding(.trailing, horizontalPadding)
+        .padding(.vertical, verticalPadding)
+        .background(leftBackground)
+
+      Rectangle()
+        .fill(borderColor)
+        .frame(width: 1.2)
+
+      Text(Self.rightLabel(totalCount: totalCount))
+        .font(.system(size: fontSize, weight: .black))
+        .monospacedDigit()
+        .lineLimit(1)
+        .foregroundStyle(rightForeground)
+        .padding(.leading, horizontalPadding)
+        .padding(.trailing, horizontalPadding + 1.2)
+        .padding(.vertical, verticalPadding)
+        .background(rightBackground)
+    }
+    .fixedSize()
+    .clipShape(P5Slant(slant: 0.08))
+    .overlay(P5Slant(slant: 0.08).stroke(borderColor, lineWidth: 1.2))
+    .background {
+      if hasDropShadow {
+        P5Slant(slant: 0.08)
+          .fill(shadowColor)
+          .offset(x: onDarkBackground ? 1.5 : 2.2, y: onDarkBackground ? 1.5 : 2.2)
+      }
+    }
+  }
+}
+
+enum P5Clipboard {
+  static func copy(_ text: String) {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(trimmed, forType: .string)
   }
 }

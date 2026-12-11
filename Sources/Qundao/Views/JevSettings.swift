@@ -12,8 +12,8 @@ struct DecisionSettings: View {
         Text("Jev 决策模型").tag("jev")
       }.pickerStyle(.segmented).labelsHidden()
       Text(store.preferences.usesJev
-        ? "白名单新消息经 Jev 判断相关性与是否需要回应，命中后才触发 CPA 摘要。明确 @我、@所有人 仍由本地立即提示。"
-        : "通过称呼、关键词及本地语义筛选触发即时摘要，CPA 结合上下文补充判断是否需要回应。")
+        ? "白名单新消息经 Jev 判断相关性与是否需要回应，命中后才触发摘要模型生成摘要。明确 @我、@所有人 仍由本地立即提示。"
+        : "通过称呼、关键词及本地语义筛选触发即时摘要，摘要模型结合上下文补充判断是否需要回应。")
         .font(.caption).foregroundStyle(.secondary)
       if store.preferences.usesJev {
         HStack {
@@ -60,7 +60,7 @@ struct JevConnectionCard: View {
           Button("TypeSafe 官方") { apply(.typeSafe) }
         }.fixedSize()
       }
-      Text("支持 OpenRouter、TypeSafe 及兼容代理。摘要内容仍由 CPA 生成。")
+      Text("支持 OpenRouter、TypeSafe 及兼容代理。摘要内容仍由摘要模型生成。")
         .font(.caption).foregroundStyle(.secondary)
       LabeledContent("Base URL") {
         TextField("https://openrouter.ai/api", text: $baseURL).textFieldStyle(P5TextFieldStyle())
@@ -104,6 +104,19 @@ struct JevConnectionCard: View {
         Link("OpenRouter 文档", destination: URL(string: "https://openrouter.ai/docs/guides/community/jev")!).font(.caption)
       }
       if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+      if store.upstreamHealth.decisionEnabled, let issue = store.upstreamHealth.decision {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .padding(.top, 1)
+          Text(decisionIssueText(issue))
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.08))
+        .overlay(Rectangle().stroke(Color.orange.opacity(0.4), lineWidth: 1))
+      }
       Text("地址、协议、模型与密钥在保存后一起生效。白名单新消息及必要上下文会发送至已保存的决策服务；密钥保存在 ~/.config/qundao/config.toml。")
         .font(.caption).foregroundStyle(.secondary)
     }.onAppear { key = store.jevKey; apply(store.preferences.jevConfiguration) }
@@ -117,6 +130,12 @@ struct JevConnectionCard: View {
   }
   private func apply(_ config: JevConfiguration) {
     baseURL = config.baseURL; api = config.api; model = config.model
+  }
+  private func decisionIssueText(_ issue: UpstreamIssue) -> String {
+    let time = issue.occurredAt.formatted(date: .omitted, time: .shortened)
+    let reason = issue.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    let detail = reason.isEmpty ? issue.shortStatus : "\(issue.shortStatus)（\(reason)）"
+    return "最近一次真实请求异常（\(time)）：\(detail)。当前由本地规则兜底，下次决策成功、重新保存或切回本地模式后自动清除。"
   }
   @discardableResult private func saveConnection() -> Bool {
     do {

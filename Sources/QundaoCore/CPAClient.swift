@@ -16,11 +16,22 @@ public struct AIResult: Codable, Equatable {
 }
 public struct CPAClient {
   public let key: String
+  public let baseURL: String
   public let systemPrompt: String?
   private let session: URLSession
   private let trace: ((DiagnosticRecord) -> Void)?
-  public init(key: String, systemPrompt: String? = nil, session: URLSession = .shared, trace: ((DiagnosticRecord) -> Void)? = nil) {
-    self.key = key; self.systemPrompt = systemPrompt; self.session = session; self.trace = trace
+  public init(
+    key: String,
+    baseURL: String = SummaryConfiguration.defaultBaseURL,
+    systemPrompt: String? = nil,
+    session: URLSession = .shared,
+    trace: ((DiagnosticRecord) -> Void)? = nil
+  ) {
+    self.key = key
+    self.baseURL = baseURL
+    self.systemPrompt = systemPrompt
+    self.session = session
+    self.trace = trace
   }
   private var instructions: String {
     """
@@ -39,10 +50,11 @@ public struct CPAClient {
     model.inputBudget - max(0, instructions.utf8.count - 2_000)
   }
   public func catalog() async throws -> [CatalogModel] {
-    var req = URLRequest(url: try ModelCatalog.requestURL())
+    let endpoint = try SummaryConfiguration(baseURL: baseURL, model: "", reasoning: "").modelsEndpoint()
+    var req = URLRequest(url: endpoint)
     req.timeoutInterval = 30
     req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-    req.setValue("qundao/0.1 (codex-catalog)", forHTTPHeaderField: "User-Agent")
+    req.setValue("qundao/0.5", forHTTPHeaderField: "User-Agent")
     return try ModelCatalog.parse(await execute(req))
   }
   private func execute(_ req: URLRequest, received: ((Data, Int) -> Void)? = nil) async throws -> Data {
@@ -57,7 +69,7 @@ public struct CPAClient {
       case 500...599: reason = "模型服务暂时不可用，摘要任务会自动重试"
       default: reason = "请检查连接，或在运行日志中查看详情"
       }
-      throw AppFailure.message("CPA 请求失败（\(status)）：\(reason)")
+      throw AppFailure.message("摘要模型请求失败（\(status)）：\(reason)")
     }
     return data
   }
@@ -81,12 +93,17 @@ public struct CPAClient {
       "model": model.id, "instructions": instructions, "input": [["role": "user", "content": input]],
       "store": false, "stream": false, "max_output_tokens": min(model.outputLimit ?? 4096, max(256, min(2048, model.inputBudget / 8))),
     ]
-    if model.reasoningLevels.contains(reasoning) { body["reasoning"] = ["effort": reasoning] }
-    var req = URLRequest(url: ModelCatalog.baseURL.appendingPathComponent("responses"))
+    let effort = reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !effort.isEmpty, model.reasoningLevels.isEmpty || model.reasoningLevels.contains(effort) {
+      body["reasoning"] = ["effort": effort]
+    }
+    let endpoint = try SummaryConfiguration(baseURL: baseURL, model: model.id, reasoning: reasoning).responsesEndpoint()
+    var req = URLRequest(url: endpoint)
     req.httpMethod = "POST"
     req.timeoutInterval = 180
     req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.setValue("qundao/0.5", forHTTPHeaderField: "User-Agent")
     req.httpBody = try JSONSerialization.data(withJSONObject: body)
     let traceID = UUID().uuidString, started = Date()
     var responseData: Data?, statusCode: Int?

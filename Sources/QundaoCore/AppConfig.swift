@@ -5,8 +5,9 @@ import Foundation
 public struct AppConfig: Equatable {
   public var alphaToken = ""
   public var cpaKey = ""
+  public var cpaBaseURL: String?
   public var model = ""
-  public var reasoning = "low"
+  public var reasoning = ""
   public var cpaSystemPrompt: String?
   public var jevSystemPrompt: String?
   public var concurrency: Int?
@@ -29,12 +30,14 @@ public struct AppConfig: Equatable {
   /// 从偏好和现有密钥生成配置，用于首次迁移。
   public init(preferences p: Preferences, alpha: String, cpa: String, jev: String) {
     alphaToken = alpha; cpaKey = cpa; jevKey = jev
+    cpaBaseURL = p.cpaBaseURL
     model = p.model; reasoning = p.reasoning; concurrency = p.summaryConcurrency; intervalMinutes = p.intervalMinutes
     cpaSystemPrompt = p.cpaSystemPrompt; jevSystemPrompt = p.jevSystemPrompt
     decisionMethod = p.decisionMethod ?? "local"; jevBaseURL = p.jevBaseURL; jevAPI = p.jevAPI; jevModel = p.jevModel
     jevThreshold = p.jevThreshold; names = p.names; keywords = p.keywords; semanticEnabled = p.semanticEnabled
   }
   public func apply(to p: inout Preferences) {
+    p.cpaBaseURL = cpaBaseURL
     p.model = model; p.reasoning = reasoning; p.summaryConcurrency = concurrency; p.intervalMinutes = intervalMinutes
     p.cpaSystemPrompt = cpaSystemPrompt; p.jevSystemPrompt = jevSystemPrompt
     p.decisionMethod = decisionMethod; p.jevBaseURL = jevBaseURL; p.jevAPI = jevAPI; p.jevModel = jevModel
@@ -47,7 +50,7 @@ public struct AppConfig: Equatable {
     var parser = TOMLParser(text)
     let values = try parser.parse()
     // 已知字段写错类型必须整份拒绝，不能用默认值清空密钥或改变正在生效的规则。
-    let stringKeys = ["alpha.token", "cpa.api_key", "cpa.model", "cpa.reasoning", "cpa.system_prompt",
+    let stringKeys = ["alpha.token", "cpa.api_key", "cpa.base_url", "cpa.model", "cpa.reasoning", "cpa.system_prompt",
       "jev.api_key", "jev.method", "jev.base_url", "jev.api", "jev.model", "jev.system_prompt"]
     for key in stringKeys where values[key] != nil && values[key]?.string == nil {
       throw AppFailure.message("\(key) 必须是字符串")
@@ -68,8 +71,9 @@ public struct AppConfig: Equatable {
     func s(_ k: String) -> String? { values[k]?.string }
     c.alphaToken = s("alpha.token") ?? ""
     c.cpaKey = s("cpa.api_key") ?? ""
+    c.cpaBaseURL = s("cpa.base_url").flatMap { $0.isEmpty ? nil : $0 }
     c.model = s("cpa.model") ?? ""
-    c.reasoning = s("cpa.reasoning") ?? "low"
+    c.reasoning = s("cpa.reasoning") ?? ""
     c.cpaSystemPrompt = s("cpa.system_prompt")
     c.jevSystemPrompt = s("jev.system_prompt")
     c.concurrency = values["cpa.concurrency"]?.int
@@ -93,6 +97,9 @@ public struct AppConfig: Equatable {
 
   public func validate() throws {
     try ModelPrompts.validate(summary: cpaSystemPrompt, jev: jevSystemPrompt)
+    if let cpaBaseURL, !cpaBaseURL.isEmpty {
+      _ = try SummaryConfiguration(baseURL: cpaBaseURL, model: "", reasoning: "").responsesEndpoint()
+    }
     if let concurrency, !(1...8).contains(concurrency) { throw AppFailure.message("cpa.concurrency 必须为 1 至 8") }
     guard intervalMinutes > 0 else { throw AppFailure.message("cpa.interval_minutes 必须是正整数") }
     if let jevThreshold, !jevThreshold.isFinite || !(0.5...0.95).contains(jevThreshold) {
@@ -126,7 +133,9 @@ public struct AppConfig: Equatable {
     var lines = ["# 群岛配置。保存后应用自动重新加载；应用内修改也会写回此文件。",
                  "# 本文件包含密钥，权限保持 600，不要提交到仓库或分享。", "",
                  "[alpha]", "token = \(q(alphaToken))", "",
-                 "[cpa]", "api_key = \(q(cpaKey))", "model = \(q(model))", "reasoning = \(q(reasoning))"]
+                 "[cpa]", "api_key = \(q(cpaKey))"]
+    if let cpaBaseURL, !cpaBaseURL.isEmpty { lines.append("base_url = \(q(cpaBaseURL))") }
+    lines += ["model = \(q(model))", "reasoning = \(q(reasoning))"]
     if let cpaSystemPrompt { lines.append("system_prompt = \(prompt(cpaSystemPrompt))") }
     if let concurrency { lines.append("concurrency = \(concurrency)") }
     lines += ["interval_minutes = \(intervalMinutes)", "",

@@ -24,7 +24,7 @@ struct ModelPromptSettings: View {
       P5SectionTitle("模型系统提示词")
       Text("分别调整摘要的表达方式和 Jev 的判断标准。编辑后点击保存；留空使用默认提示词。")
         .font(.caption).foregroundStyle(.secondary)
-      ModelPromptEditor(title: "AI 摘要 · CPA", text: $summary,
+      ModelPromptEditor(title: "AI 摘要 · OpenAI Responses", text: $summary,
         defaultText: ModelPrompts.summaryDefault,
         help: "控制摘要重点、待办整理和相关性判断。完整未读、分段汇总及 JSON 输出与证据约束由程序保留。")
       ModelPromptEditor(title: "相关性决策 · Jev", text: $jev,

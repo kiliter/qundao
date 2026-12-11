@@ -16,8 +16,8 @@ import UserNotifications
   private(set) var preferencesRevision: UInt64 = 0
   /// 群聊摘要页分组结果缓存，键为是否只看相关。
   @ObservationIgnored var summaryThreadCache: [Bool: (account: String, synced: Bool, threads: [SummaryThread])] = [:]
-  /// 待关注记录在每次视图刷新时会被多处读取，按快照缓存，避免重复过滤排序。
-  @ObservationIgnored var attentionCache: (account: String, entries: [AttentionEntry], threads: [AttentionThread])?
+  /// 待关注记录（含合并标签与群分组）在每次视图刷新与手表桥接读取时复用，按快照缓存，避免重复组装。
+  @ObservationIgnored var attentionCache: (account: String, entries: [AttentionEntry], tags: [String: [Attention]], threads: [AttentionThread])?
   @ObservationIgnored private var digestCache: (account: String, digests: [Digest])?
   var accounts: [Account] = []
   var models: [CatalogModel] = []
@@ -45,26 +45,44 @@ import UserNotifications
   var queueDescription = "分析队列空闲"
   /// 刘海处理阶段概况；由工作循环与调度变化刷新，值不变不写。
   var activity = IslandActivity()
+  /// 上游连接健康状态；仅在值真正变化时写入，避免无效视图刷新。
+  var upstreamHealth = UpstreamHealth()
   @ObservationIgnored var summaryProgress: [String: SummaryProgress] = [:]
   /// 正在 Jev 判断的群 ID。
   @ObservationIgnored var jevJudging: String?
   @ObservationIgnored var attentionFlashAt: Date?
   @ObservationIgnored var onAttention: (() -> Void)?
+  @ObservationIgnored var onAttentionFeedChanged: (() -> Void)?
   @ObservationIgnored var alphaToken = ""
   @ObservationIgnored var cpaKey = ""
   @ObservationIgnored var jevKey = ""
   @ObservationIgnored lazy var jevMonitor = JevMonitor(store: self)
   @ObservationIgnored let disk: DiskStore
   @ObservationIgnored let log: EventLog
+  @ObservationIgnored let urlSession: URLSession
+  let remindersStore: RemindersStore
+  let mailStore: MailStore
   @ObservationIgnored let semantic = SemanticFilter()
+  @ObservationIgnored var alphaRESTFailure: (shortStatus: String, reason: String)?
+  @ObservationIgnored var alphaSSEFailure: (shortStatus: String, reason: String)?
+  @ObservationIgnored var lastSummaryFailedScope: String?
+  @ObservationIgnored private var alphaProbeTask: Task<Void, Never>?
+  @ObservationIgnored private var alphaProbeGeneration = UUID()
+  @ObservationIgnored private var manualProbeTask: Task<Void, Never>?
+  @ObservationIgnored private var manualProbeGeneration = UUID()
+  @ObservationIgnored private var suppressingGroupStateFailure = false
+  @ObservationIgnored private var groupStateLastLoadFailed = false
+  @ObservationIgnored var alphaProbeIntervalNanoseconds: UInt64 = 15_000_000_000
+  var isAlphaProbeLoopActive: Bool { alphaProbeTask != nil }
   @ObservationIgnored private var pollTask: Task<Void, Never>?
   @ObservationIgnored private var streamTask: Task<Void, Never>?
   @ObservationIgnored private var worker: Task<Void, Never>?
   @ObservationIgnored private var pendingRefresh: Task<Void, Never>?
   @ObservationIgnored private var periodicTask: Task<Void, Never>?
   @ObservationIgnored private var scanTask: Task<Void, Never>?
-  @ObservationIgnored private var persistenceHealthy = true
-  @ObservationIgnored private var generation = UUID()
+  @ObservationIgnored private(set) var persistenceHealthy = true
+  @ObservationIgnored private(set) var generation = UUID()
+  @ObservationIgnored private(set) var streamGeneration = UUID()
   @ObservationIgnored private var groupRefreshTask: Task<Void, Never>?
   @ObservationIgnored private var connectionRequest: UUID?
   @ObservationIgnored private var syncRequest: UUID?
@@ -75,12 +93,16 @@ import UserNotifications
   private func snapshotChanged(from old: AppSnapshot) {
     let groups = old.groups != snapshot.groups, digests = old.digests != snapshot.digests
     let attentions = old.attentions != snapshot.attentions, prefs = old.preferences != snapshot.preferences
+    let accountChanged = old.preferences.accountID != snapshot.preferences.accountID
     if groups { groupsRevision &+= 1 }
     if digests { digestsRevision &+= 1; digestCache = nil }
     if attentions { attentionsRevision &+= 1 }
     if old.messages != snapshot.messages { messagesRevision &+= 1 }
     if prefs { preferencesRevision &+= 1; digestCache = nil }
-    if digests || attentions || prefs { attentionCache = nil }
+    if digests || attentions || accountChanged {
+      attentionCache = nil
+      onAttentionFeedChanged?()
+    }
     if groups || digests || prefs { summaryThreadCache = [:] }
   }
   /// 视图只能通过以下访问器读取快照内容，以便登记对应分片的依赖。
@@ -92,12 +114,21 @@ import UserNotifications
     let synchronizer = GroupStateSynchronizer(account: preferences.accountID, cachedGroups: snapshot.groups,
       load: { [weak self] account in
         guard let self, self.preferences.accountID == account, !self.alphaToken.isEmpty else { throw CancellationError() }
-        return try await AlphaClient(token: self.alphaToken).groups(account: account)
+        self.groupStateLastLoadFailed = false
+        do {
+          return try await AlphaClient(token: self.alphaToken, session: self.urlSession).groups(account: account)
+        } catch {
+          if !Self.isCancellation(error) {
+            self.groupStateLastLoadFailed = true
+          }
+          throw error
+        }
       })
     synchronizer.changed = { [weak self] state in
       guard let self, state.account == self.preferences.accountID else { return }
       let previousSync = self.groupStatesLastSync
       let previousError = self.groupStatesError
+      let wasRefreshing = self.groupStatesRefreshing
       let groupsChanged = self.snapshot.groups != state.groups
       // 每 5 秒同步一次；值不变时不写，避免无谓地通知界面。
       if groupsChanged { self.snapshot.groups = state.groups }
@@ -106,12 +137,19 @@ import UserNotifications
       if previousError != state.error { self.groupStatesError = state.error }
       if self.groupStatesRefreshing != state.refreshing { self.groupStatesRefreshing = state.refreshing }
       if state.lastSync != previousSync, state.lastSync != nil {
+        self.groupStateLastLoadFailed = false
+        self.setAlphaRESTFailure(nil)
         if groupsChanged { self.save() }
         if previousSync == nil || groupsChanged || previousError != nil {
           self.log.write("信息", "群未读状态已同步", "\(state.groups.count) 个群；\(state.groups.filter { $0.unread > 0 }.count) 个群有未读")
         }
-      } else if let failure = state.error, failure != previousError {
-        self.log.write("警告", "群未读状态同步失败", failure)
+      } else if !self.suppressingGroupStateFailure, wasRefreshing, !state.refreshing,
+                self.groupStateLastLoadFailed, let failure = state.error {
+        self.groupStateLastLoadFailed = false
+        self.setAlphaRESTFailureMessage(failure, shortStatus: Self.classifyAlphaShortStatus(message: failure))
+        if failure != previousError {
+          self.log.write("警告", "群未读状态同步失败", failure)
+        }
       }
     }
     return synchronizer
@@ -121,10 +159,18 @@ import UserNotifications
       load: { [weak self] scope in
         guard let self, self.messageAdmission.allows(scope) else { throw CancellationError() }
         self.summaryStarted(scope)
-        let snapshot = try await UnreadSnapshotLoader(source: AlphaClient(token: self.alphaToken)).load(scope)
-        guard self.messageAdmission.allows(scope) else { throw CancellationError() }
-        self.summaryLoaded(snapshot)
-        return snapshot
+        do {
+          let snapshot = try await UnreadSnapshotLoader(source: AlphaClient(token: self.alphaToken, session: self.urlSession)).load(scope)
+          guard self.messageAdmission.allows(scope) else { throw CancellationError() }
+          self.setAlphaRESTFailure(nil)
+          self.summaryLoaded(snapshot)
+          return snapshot
+        } catch {
+          if !Self.isCancellation(error), self.messageAdmission.allows(scope) {
+            self.setAlphaRESTFailure(error)
+          }
+          throw error
+        }
       }, summarize: { [weak self] snapshot in
         guard let self else { throw CancellationError() }
         return try await self.summarizeSnapshot(snapshot)
@@ -137,6 +183,9 @@ import UserNotifications
         self?.log.record(DiagnosticRecord(category: .runtime, event: event, scope: scope?.key ?? "",
           output: DiagnosticRecord.safeText(try? JSONSerialization.data(withJSONObject: fields))))
         if let failure = fields["错误"] { self?.error = failure }
+        if event == "摘要失败，保留任务退避重试", let scope, let self {
+          self.updateSummaryRetryAtIfMatching(scopeKey: scope.key, retryAt: self.summaries.state.jobs[scope.key]?.retryAt)
+        }
       })
     coordinator.changed = { [weak self] in self?.refreshQueueStatus() }
     return coordinator
@@ -193,12 +242,194 @@ import UserNotifications
   func stopGroupStateRefresh() {
     groupRefreshTask?.cancel()
     groupRefreshTask = nil
+    stopAlphaProbe()
+    suppressingGroupStateFailure = true
+    groupStateLastLoadFailed = false
+    defer { suppressingGroupStateFailure = false }
     groupStates.cancel()
   }
-  init(disk: DiskStore = DiskStore(), configFile: AppConfigFile = AppConfigFile(), log: EventLog = .shared) {
+
+  /// 仅限 Alpha 的轻量主动探活循环：当已填 token 但尚未选账号，或已有 REST 异常时每 15s 探活；
+  /// 摘要模型（OpenAI Responses）与决策模型（Jev）严禁任何主动探活。
+  func ensureAlphaProbeIfNeeded() {
+    let shouldProbe = !alphaToken.isEmpty && (preferences.accountID.isEmpty || alphaRESTFailure != nil)
+    guard shouldProbe else {
+      stopAlphaProbe()
+      return
+    }
+    guard alphaProbeTask == nil else { return }
+    let probeGen = UUID()
+    alphaProbeGeneration = probeGen
+    let task = Task { [weak self] in
+      defer {
+        if let self, self.alphaProbeGeneration == probeGen {
+          self.alphaProbeTask = nil
+        }
+      }
+      while !Task.isCancelled {
+        guard let self, self.alphaProbeGeneration == probeGen else { return }
+        let interval = self.alphaProbeIntervalNanoseconds
+        do { try await Task.sleep(nanoseconds: interval) } catch { break }
+        guard !Task.isCancelled, self.alphaProbeGeneration == probeGen else { break }
+        guard !self.alphaToken.isEmpty, (self.preferences.accountID.isEmpty || self.alphaRESTFailure != nil) else { break }
+        if self.upstreamHealth.probingAlpha || self.groupStatesRefreshing || self.connectionRequest != nil {
+          continue
+        }
+        let token = self.alphaToken
+        do {
+          let loadedAccounts = try await AlphaClient(token: token, session: self.urlSession).accounts()
+          guard !Task.isCancelled, self.alphaProbeGeneration == probeGen, self.alphaToken == token else { continue }
+          self.accounts = loadedAccounts
+          if loadedAccounts.isEmpty {
+            self.setAlphaRESTFailureMessage("Alpha 没有已就绪的微信账号", shortStatus: "未连接")
+          } else {
+            self.setAlphaRESTFailure(nil)
+            if self.configured {
+              await self.refreshGroupStates()
+            }
+          }
+        } catch {
+          guard !Self.isCancellation(error), self.alphaProbeGeneration == probeGen, self.alphaToken == token else { continue }
+          self.setAlphaRESTFailure(error)
+        }
+      }
+    }
+    alphaProbeTask = task
+  }
+
+  func stopAlphaProbe() {
+    alphaProbeGeneration = UUID()
+    alphaProbeTask?.cancel()
+    alphaProbeTask = nil
+  }
+
+  private func cancelManualAlphaProbe() {
+    manualProbeGeneration = UUID()
+    manualProbeTask?.cancel()
+    manualProbeTask = nil
+    if upstreamHealth.probingAlpha {
+      upstreamHealth.probingAlpha = false
+    }
+  }
+
+  /// 供刘海和连接设置页手动触发 Alpha 探活重连；不会请求摘要或决策模型。
+  func probeAlpha() async {
+    guard !alphaToken.isEmpty else {
+      setAlphaRESTFailureMessage("请先在「连接与模型」配置 Alpha 访问令牌", shortStatus: "未配置")
+      return
+    }
+    guard !upstreamHealth.probingAlpha else { return }
+    let probeGen = UUID()
+    manualProbeGeneration = probeGen
+    upstreamHealth.probingAlpha = true
+    let token = alphaToken
+    let task = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        if self.manualProbeGeneration == probeGen {
+          self.manualProbeTask = nil
+          if self.upstreamHealth.probingAlpha {
+            self.upstreamHealth.probingAlpha = false
+          }
+        }
+      }
+      do {
+        let loadedAccounts = try await AlphaClient(token: token, session: self.urlSession).accounts()
+        try Task.checkCancellation()
+        guard self.manualProbeGeneration == probeGen, self.alphaToken == token else { return }
+        self.accounts = loadedAccounts
+        guard !loadedAccounts.isEmpty else {
+          self.setAlphaRESTFailureMessage("Alpha 没有已就绪的微信账号", shortStatus: "未连接")
+          return
+        }
+        self.setAlphaRESTFailure(nil)
+        if self.configured {
+          _ = try await self.loadGroupStates(account: self.preferences.accountID)
+          try Task.checkCancellation()
+          guard self.manualProbeGeneration == probeGen, self.alphaToken == token else { return }
+          self.ensureGroupStateRefresh()
+        }
+        if self.running, self.alphaSSEFailure != nil {
+          self.restartStream()
+        }
+        self.log.write("信息", "Alpha 探活成功", "账号数量 \(loadedAccounts.count)")
+      } catch {
+        guard !Self.isCancellation(error), self.manualProbeGeneration == probeGen, self.alphaToken == token else { return }
+        self.setAlphaRESTFailure(error)
+        self.log.write("警告", "Alpha 探活失败", error.localizedDescription)
+      }
+    }
+    manualProbeTask = task
+    await task.value
+  }
+
+  /// 供刘海和邮件页手动触发 Apple Mail 本机探活；不会请求摘要或决策模型。
+  func probeMail() async {
+    await mailStore.probeMailNow()
+    syncMailHealthState()
+  }
+
+  /// 拉起本机 Apple「邮件」并重新探活同步。
+  func launchMailAndReconnect() async {
+    await mailStore.launchMailAndReconnect()
+    syncMailHealthState()
+  }
+
+  private final class WeakStoreBox {
+    weak var store: AppStore?
+  }
+
+  init(disk: DiskStore = DiskStore(), configFile: AppConfigFile = AppConfigFile(),
+       log: EventLog = .shared, urlSession: URLSession = .shared,
+       remindersStore: RemindersStore? = nil,
+       mailSource: MailSourceProtocol = AppleMailScriptSource(),
+       userDefaults: UserDefaults = .standard) {
+    let box = WeakStoreBox()
     self.disk = disk
     self.configFile = configFile
     self.log = log
+    self.urlSession = urlSession
+    self.remindersStore = remindersStore ?? RemindersStore(defaults: userDefaults)
+    self.mailStore = MailStore(
+      persistence: MailPersistence(directory: disk.directory),
+      source: mailSource,
+      modelConfigProvider: {
+        guard let store = box.store else {
+          return ("", SummaryConfiguration.defaultBaseURL, CatalogModel.fallback(id: ""), "")
+        }
+        return store.resolvedMailModelConfiguration()
+      },
+      urlSession: urlSession,
+      trace: { record in
+        box.store?.log.record(record)
+      },
+      onFailure: { message in
+        box.store?.recordPassiveMailAnalysisFailure(message)
+      },
+      userDefaults: userDefaults
+    )
+    box.store = self
+    self.mailStore.onNewNotchMail = { [weak self] in
+      guard let self else { return }
+      self.log.write("信息", "新增待处理邮件", "已推入刘海关注流（当前待决策 \(self.mailStore.notchMails.count) 封）")
+      self.markAttentionArrived()
+      if !self.isQuiet {
+        self.onAttention?()
+      }
+    }
+    self.mailStore.onMailHealthChanged = { [weak self] _, _ in
+      self?.syncMailHealthState()
+    }
+    self.remindersStore.wechatDeepLinkHandler = { [weak self] accountID, groupID, recordID in
+      self?.openWeChatDeepLink(accountID: accountID, groupID: groupID, recordID: recordID)
+    }
+    self.remindersStore.onRemindersCatalogOrItemsChanged = { [weak self] in
+      guard let self else { return }
+      self.mailStore.reconcileWithReminders(self.remindersStore)
+    }
+    if self.remindersStore.hasLoadedRemindersAtLeastOnce {
+      self.mailStore.reconcileWithReminders(self.remindersStore)
+    }
     do { snapshot = try disk.load() } catch {
       persistenceHealthy = false
       self.error = "本地状态无法读取，未覆盖旧文件。请先备份并检查：\(disk.directory.path)"
@@ -212,6 +443,7 @@ import UserNotifications
       snapshot.discardExcludedProcessing(admission: messageAdmission)
       save()
     }
+    syncUpstreamConfigState()
     log.write("信息", "应用启动", "本地语义筛选：\(semantic.available ? "可用":"不可用，使用称呼及关键词筛选")")
   }
   /// 配置文件 ~/.config/qundao/config.toml 是密钥与模型/规则配置的唯一来源；
@@ -233,6 +465,9 @@ import UserNotifications
         (KeychainStore.get("alpha"), KeychainStore.get("cpa"), KeychainStore.get("jev"))
       }.value
       alphaToken = values.0; cpaKey = values.1; jevKey = values.2
+      if !cpaKey.isEmpty, snapshot.preferences.cpaBaseURL == nil {
+        snapshot.preferences.cpaBaseURL = SummaryConfiguration.legacyCPABaseURL
+      }
       if !jevKey.isEmpty, snapshot.preferences.jevBaseURL == nil {
         snapshot.preferences.jevBaseURL = JevConfiguration.typeSafe.baseURL
         snapshot.preferences.jevAPI = .systemOne
@@ -246,8 +481,10 @@ import UserNotifications
         log.write("错误", "配置文件创建失败", error.localizedDescription)
       }
     }
+    syncUpstreamConfigState()
     status = alphaToken.isEmpty ? "请在 \(configFile.url.path) 或连接设置中配置 Alpha 访问令牌" : "凭据已载入"
     ensureGroupStateRefresh()
+    ensureAlphaProbeIfNeeded()
     configWatcher = ConfigWatcher(url: configFile.url) { [weak self] in self?.reloadConfig(initial: false) }
   }
   /// 读取配置文件并应用；格式错误时保留当前配置并提示，不清空密钥。
@@ -265,14 +502,33 @@ import UserNotifications
     let oldAlpha = alphaToken, oldCPA = cpaKey, oldPrefs = preferences, oldJev = jevKey
     alphaToken = config.alphaToken; cpaKey = config.cpaKey; jevKey = config.jevKey
     config.apply(to: &snapshot.preferences)
+    // 兼容旧版未记录 base_url 的配置：已有 CPA 密钥或模型时保留原默认地址，避免升级后静默切到 api.openai.com。
+    if config.cpaBaseURL == nil, (!config.cpaKey.isEmpty || !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+      snapshot.preferences.cpaBaseURL = SummaryConfiguration.legacyCPABaseURL
+    }
     save()
-    if initial { return }
+    syncUpstreamConfigState()
+    if initial {
+      ensureAlphaProbeIfNeeded()
+      return
+    }
     log.write("信息", "配置文件已重新加载")
-    if oldCPA != cpaKey { invalidateCatalog() }
+    let summaryEndpointOrKeyChanged = oldPrefs.cpaBaseURL != preferences.cpaBaseURL || oldCPA != cpaKey
+    let summaryConfigChanged = summaryEndpointOrKeyChanged
+      || oldPrefs.model != preferences.model
+      || oldPrefs.reasoning != preferences.reasoning
+    if summaryEndpointOrKeyChanged { invalidateCatalog() }
+    if summaryConfigChanged { clearUpstreamIssue(.summary) }
+    if oldJev != jevKey || oldPrefs.decisionMethod != preferences.decisionMethod
+      || oldPrefs.jevConfiguration != preferences.jevConfiguration {
+      clearUpstreamIssue(.decision)
+    }
     if oldAlpha != alphaToken {
       invalidateConnection()
+      clearUpstreamIssue(.alpha)
       groupStates.reset(account: preferences.accountID, cachedGroups: snapshot.groups)
       ensureGroupStateRefresh()
+      ensureAlphaProbeIfNeeded()
       if running { configured ? start() : stop() }
     }
     if running && (oldJev != jevKey || oldPrefs.decisionMethod != preferences.decisionMethod
@@ -323,6 +579,16 @@ import UserNotifications
     let old = preferences
     f(&snapshot.preferences)
     save()
+    if old.cpaBaseURL != preferences.cpaBaseURL { invalidateCatalog() }
+    if old.cpaBaseURL != preferences.cpaBaseURL || old.model != preferences.model || old.reasoning != preferences.reasoning {
+      clearUpstreamIssue(.summary)
+    }
+    if old.decisionMethod != preferences.decisionMethod || old.jevConfiguration != preferences.jevConfiguration {
+      if !preferences.usesJev || old.jevConfiguration != preferences.jevConfiguration {
+        clearUpstreamIssue(.decision)
+      }
+      syncUpstreamConfigState()
+    }
     if running && (old.decisionMethod != preferences.decisionMethod || old.decisionThreshold != preferences.decisionThreshold
       || old.jevSystemPrompt != preferences.jevSystemPrompt
       || old.names != preferences.names || old.keywords != preferences.keywords
@@ -357,6 +623,8 @@ import UserNotifications
       if running { jevMonitor.start() }
       throw error
     }
+    clearUpstreamIssue(.decision)
+    syncUpstreamConfigState()
     save()
     if running { jevMonitor.start() }
     log.write("信息", "决策服务配置已保存")
@@ -369,6 +637,67 @@ import UserNotifications
     save()
     if running { jevMonitor.start() }
     log.write("信息", "更新监听白名单", "即时与周期均仅处理 \(preferences.selectedGroups.count) 个白名单群")
+  }
+  /// 仅保存 Alpha 访问令牌，不影响摘要模型配置草稿或运行值。
+  func saveAlphaConnection(token: String) throws {
+    try requireLoadedConfiguration()
+    let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    let candidate = AppConfig(preferences: preferences, alpha: trimmed, cpa: cpaKey, jev: jevKey)
+    do { try configFile.save(candidate) } catch {
+      self.error = "Alpha 连接配置保存失败：\(error.localizedDescription)"
+      log.write("错误", "Alpha 连接配置保存失败", error.localizedDescription)
+      throw error
+    }
+    let alphaChanged = alphaToken != trimmed
+    alphaToken = trimmed
+    lastConfig = candidate
+    if alphaChanged {
+      invalidateConnection()
+      clearUpstreamIssue(.alpha)
+      groupStates.reset(account: preferences.accountID, cachedGroups: snapshot.groups)
+      ensureGroupStateRefresh()
+      ensureAlphaProbeIfNeeded()
+      if running { configured ? start() : stop() }
+    } else if !trimmed.isEmpty, upstreamHealth.alpha?.shortStatus == "未配置" {
+      clearUpstreamIssue(.alpha)
+    }
+    error = nil
+    status = "Alpha 连接信息已保存"
+    log.write("信息", "Alpha 连接配置已保存")
+  }
+  /// 保存摘要模型（标准 OpenAI Responses）配置；只校验并写盘，绝不发送网络探活请求。
+  func saveSummaryConnection(_ config: SummaryConfiguration, key: String) throws {
+    try requireLoadedConfiguration()
+    let trimmedBaseURL = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedModel = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedReasoning = config.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normalized = SummaryConfiguration(baseURL: trimmedBaseURL, model: trimmedModel, reasoning: trimmedReasoning)
+    _ = try normalized.responsesEndpoint()
+    var candidatePrefs = snapshot.preferences
+    candidatePrefs.cpaBaseURL = normalized.baseURL
+    candidatePrefs.model = normalized.model
+    candidatePrefs.reasoning = normalized.reasoning
+    let candidate = AppConfig(preferences: candidatePrefs, alpha: alphaToken, cpa: trimmedKey, jev: jevKey)
+    do { try configFile.save(candidate) } catch {
+      self.error = "摘要配置保存失败：\(error.localizedDescription)"
+      log.write("错误", "摘要配置保存失败", error.localizedDescription)
+      throw error
+    }
+    let oldBaseURL = preferences.summaryConfiguration.baseURL
+    let oldKey = cpaKey
+    cpaKey = trimmedKey
+    snapshot.preferences.cpaBaseURL = normalized.baseURL
+    snapshot.preferences.model = normalized.model
+    snapshot.preferences.reasoning = normalized.reasoning
+    lastConfig = candidate
+    if oldBaseURL != normalized.baseURL || oldKey != trimmedKey {
+      invalidateCatalog()
+    }
+    clearUpstreamIssue(.summary)
+    error = nil
+    save()
+    log.write("信息", "摘要模型配置已保存", "模型 \(normalized.model.isEmpty ? "未指定" : normalized.model)")
   }
   func saveCredentials(alpha: String, cpa: String) throws {
     try requireLoadedConfiguration()
@@ -383,12 +712,17 @@ import UserNotifications
     alphaToken = alpha
     cpaKey = cpa
     lastConfig = candidate
-    if cpaChanged { invalidateCatalog() }
+    if cpaChanged {
+      invalidateCatalog()
+      clearUpstreamIssue(.summary)
+    }
     if alphaChanged {
       invalidateConnection()
+      clearUpstreamIssue(.alpha)
       // 连接信息变化后，之前正在读取的响应不能覆盖新连接的状态。
       groupStates.reset(account: preferences.accountID, cachedGroups: snapshot.groups)
       ensureGroupStateRefresh()
+      ensureAlphaProbeIfNeeded()
       if running { configured ? start() : stop() }
     }
     error = nil
@@ -401,6 +735,7 @@ import UserNotifications
   private func invalidateConnection() {
     connectionRequest = nil
     busy = catalogLoading
+    cancelManualAlphaProbe()
   }
   private func invalidateCatalog() {
     catalogGeneration = UUID()
@@ -420,7 +755,7 @@ import UserNotifications
     do {
       guard !alphaToken.isEmpty else { throw AppFailure.message("请先保存 Alpha 访问令牌") }
       ensureGroupStateRefresh()
-      let client = AlphaClient(token: alphaToken)
+      let client = AlphaClient(token: alphaToken, session: urlSession)
       let loadedAccounts = try await client.accounts()
       guard connectionRequest == request, preferences.accountID == requestedAccount else { return }
       accounts = loadedAccounts
@@ -438,6 +773,7 @@ import UserNotifications
       let account = preferences.accountID
       _ = try await loadGroupStates(account: account)
       guard connectionRequest == request, preferences.accountID == account else { return }
+      setAlphaRESTFailure(nil)
       ensureGroupStateRefresh()
       if !preferences.groupsInitialized {
         snapshot.preferences.groupsInitialized = true
@@ -447,9 +783,10 @@ import UserNotifications
       save()
       log.write("信息", "Alpha 连接成功", "账号数量 \(accounts.count)，群数量 \(snapshot.groups.count)")
     } catch {
-      guard connectionRequest == request, !(error is CancellationError) else { return }
+      guard connectionRequest == request, !Self.isCancellation(error) else { return }
       status = "连接失败"
       self.error = error.localizedDescription
+      setAlphaRESTFailure(error)
       log.write("错误", "Alpha 连接失败", error.localizedDescription)
     }
   }
@@ -461,39 +798,45 @@ import UserNotifications
     do {
       try await fetchCatalog()
       error = nil
-    } catch is CancellationError {
-      // 连接配置已更新，旧目录请求失效；不能用它覆盖新连接的界面状态。
     } catch {
+      if Self.isCancellation(error) {
+        // 连接配置已更新或请求被取消，旧目录请求失效；不能用它覆盖新连接的界面状态。
+        return
+      }
       self.error = error.localizedDescription
+      if !cpaKey.isEmpty {
+        recordUpstreamIssue(.summary, shortStatus: Self.classifySummaryShortStatus(error), reason: error.localizedDescription)
+      }
       log.write("错误", "模型目录读取失败", error.localizedDescription)
     }
   }
   private func fetchCatalog() async throws {
-    guard !cpaKey.isEmpty else { throw AppFailure.message("请先保存 CPA API Key") }
+    guard !cpaKey.isEmpty else { throw AppFailure.message("请先保存摘要模型 API Key") }
     let current = catalogGeneration
-    let loaded = try await CPAClient(key: cpaKey).catalog()
+    let baseURL = preferences.summaryConfiguration.baseURL
+    let loaded = try await CPAClient(key: cpaKey, baseURL: baseURL, session: urlSession).catalog()
     try Task.checkCancellation()
     guard current == catalogGeneration else { throw CancellationError() }
     models = loaded
-    if !models.contains(where: { $0.id == preferences.model }) {
-      snapshot.preferences.model =
-        models.first(where: { $0.id == "gpt-6.1-sol" })?.id ?? models[0].id
+    if preferences.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let first = models.first {
+      snapshot.preferences.model = first.id
     }
     normalizeReasoning()
+    clearUpstreamIssue(.summary)
     save()
-    log.write("信息", "模型目录已更新", "\(models.count) 个模型，Codex 目录模式")
+    log.write("信息", "模型目录已更新", "\(models.count) 个模型")
   }
   func normalizeReasoning() {
-    if let m = models.first(where: { $0.id == preferences.model }),
-      !m.reasoningLevels.contains(preferences.reasoning)
-    {
-      snapshot.preferences.reasoning = m.defaultReasoning ?? m.reasoningLevels.first ?? ""
-    }
+    let current = preferences.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !current.isEmpty,
+          let m = models.first(where: { $0.id == preferences.model }),
+          !m.reasoningLevels.isEmpty,
+          !m.reasoningLevels.contains(current) else { return }
+    snapshot.preferences.reasoning = m.defaultReasoning ?? ""
   }
   func selectAccount(_ id: String) {
     stop()
-    connectionRequest = nil
-    busy = catalogLoading
+    invalidateConnection()
     clearAccountSelection()
     snapshot.preferences.accountID = id
     snapshot.preferences.selectedGroups = []
@@ -509,6 +852,45 @@ import UserNotifications
     attentionGroupID = nil
     summaryGroupID = nil
   }
+  func resolvedMailModelConfiguration() -> (key: String, baseURL: String, model: CatalogModel, reasoning: String) {
+    let config = preferences.summaryConfiguration
+    let modelID = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedModel: CatalogModel
+    if !modelID.isEmpty {
+      resolvedModel = models.first(where: { $0.id == modelID }) ?? CatalogModel.fallback(id: modelID)
+    } else if let first = models.first {
+      resolvedModel = first
+    } else {
+      resolvedModel = CatalogModel.fallback(id: "")
+    }
+    return (cpaKey, config.baseURL, resolvedModel, config.reasoning)
+  }
+
+  private func recordPassiveMailAnalysisFailure(_ message: String) {
+    let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    self.error = trimmed
+    let shortStatus: String
+    if let code = Self.extractHTTPStatusCode(from: trimmed) {
+      if code == 401 || code == 403 {
+        shortStatus = "鉴权失败"
+      } else if code == 429 {
+        shortStatus = "限流"
+      } else {
+        shortStatus = "连接异常"
+      }
+    } else {
+      let lower = trimmed.lowercased()
+      if lower.contains("超时") || lower.contains("timed out") || lower.contains("timeout") {
+        shortStatus = "超时"
+      } else {
+        shortStatus = "连接异常"
+      }
+    }
+    recordUpstreamIssue(.summary, shortStatus: shortStatus, reason: trimmed)
+    log.write("警告", "邮件 AI 摘要失败", trimmed)
+  }
+
   func start() {
     guard persistenceHealthy else {
       error = "本地状态读取失败，修复前停止监听以保护已有进度"
@@ -523,6 +905,10 @@ import UserNotifications
     running = true
     ensureGroupStateRefresh()
     jevMonitor.start()
+    Task { [weak self] in
+      await self?.remindersStore.refreshIncompleteBadgeIfAuthorized()
+    }
+    mailStore.startRealtimePolling()
     status = "正在同步"
     error = nil
     generation = UUID()
@@ -560,16 +946,23 @@ import UserNotifications
         try? await Task.sleep(nanoseconds: 30_000_000_000)
       }
     }
+    startStreamTask(generation: current)
+  }
+  private func startStreamTask(generation current: UUID) {
+    streamTask?.cancel()
+    let streamGen = UUID()
+    streamGeneration = streamGen
     streamTask = Task { [weak self] in
       guard let self else { return }
       var delay: UInt64 = 2
-      while !Task.isCancelled && self.generation == current {
+      while !Task.isCancelled && self.generation == current && self.streamGeneration == streamGen {
         do {
-          try await AlphaClient(token: self.alphaToken).stream(account: self.preferences.accountID)
-          { [weak self] event in self?.streamEvent(event, generation: current) }
+          try await AlphaClient(token: self.alphaToken, session: self.urlSession).stream(account: self.preferences.accountID)
+          { [weak self] event in self?.streamEvent(event, generation: current, streamGeneration: streamGen) }
         } catch {
-          guard !Task.isCancelled, self.generation == current else { break }
+          guard !Self.isCancellation(error), self.generation == current, self.streamGeneration == streamGen else { break }
           self.streamStatus = error.localizedDescription
+          self.setAlphaSSEFailure(error)
           self.log.write("警告", "推送断开", error.localizedDescription)
         }
         try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
@@ -577,9 +970,15 @@ import UserNotifications
       }
     }
   }
+  func restartStream() {
+    guard running, configured else { return }
+    startStreamTask(generation: generation)
+  }
   func stop() {
     jevMonitor.stop()
+    mailStore.stopRealtimePolling()
     generation = UUID()
+    streamGeneration = UUID()
     syncRequest = nil
     syncing = false
     periodicTask?.cancel()
@@ -595,19 +994,27 @@ import UserNotifications
     scanTask?.cancel(); scanTask = nil
     summaries.stop()
     running = false
+    alphaSSEFailure = nil
+    reconcileAlphaHealth()
     streamStatus = "已暂停"
     status = "监听已暂停"
     refreshQueueStatus()
     log.write("信息", "停止监听")
   }
-  func streamEvent(_ event: SSEEvent, generation current: UUID) {
+  func streamEvent(_ event: SSEEvent, generation current: UUID, streamGeneration streamGen: UUID? = nil) {
     guard current == generation, running else { return }
+    if let streamGen, streamGen != streamGeneration { return }
     if event.event == "connected" {
       streamStatus = "实时推送已连接"
+      setAlphaSSEFailure(nil)
       log.write("信息", "推送已连接")
+    }
+    if event.event == "stream.ready" {
+      setAlphaSSEFailure(nil)
     }
     if event.event == "stream.error" {
       streamStatus = "推送异常，继续定时补查"
+      setAlphaSSEFailureMessage("推送报告缺口，已使用定时补查")
       log.write("警告", "推送报告缺口", "将从持久化进度补查")
     }
     if event.event == "message.new" {
@@ -639,16 +1046,19 @@ import UserNotifications
     }
     let current = generation
     let account = preferences.accountID
-    let client = AlphaClient(token: alphaToken)
+    let client = AlphaClient(token: alphaToken, session: urlSession)
     do {
       let groups = try await loadGroupStates(account: account)
       guard current == generation else { return }
+      var attemptedGroups = 0
       var failedGroups = 0
+      var lastGroupError: Error?
       for group in groups {
         do {
           try Task.checkCancellation()
           guard current == generation else { return }
           guard messageAdmission.allows(account: account, group: group.id) else { continue }
+          attemptedGroups += 1
           let scope = "\(account)|\(group.id)"
           if snapshot.checkpoints[scope] == nil {
             let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -706,20 +1116,27 @@ import UserNotifications
           try Task.checkCancellation()
           guard current == generation else { return }
           failedGroups += 1
+          lastGroupError = error
           self.error = "部分群同步失败，已保留进度：\(error.localizedDescription)"
           log.write("错误", "单群补查失败", "群 \(EventLog.ref(group.id))；继续同步其他群")
         }
       }
       guard current == generation else { return }
+      if failedGroups == 0 {
+        setAlphaRESTFailure(nil)
+      } else if attemptedGroups > 0, failedGroups == attemptedGroups, let lastGroupError {
+        setAlphaRESTFailure(lastGroupError)
+      }
       lastSync = Date()
       status =
         failedGroups == 0
         ? "正在关注 \(preferences.selectedGroups.count) 个群" : "\(failedGroups) 个群等待重试，其他群正常"
       save()
     } catch {
-      if current == generation, !Task.isCancelled {
+      if current == generation, !Self.isCancellation(error) {
         status = "同步失败，进度已保留"
         self.error = error.localizedDescription
+        setAlphaRESTFailure(error)
         log.write("错误", "补查失败", "未推进失败分页进度，请在主窗口查看错误")
       }
     }
@@ -799,7 +1216,7 @@ import UserNotifications
     scanTask = Task { [weak self] in
       guard let self else { return }
       defer { if generation == current { scanTask = nil } }
-      let client = AlphaClient(token: alphaToken)
+      let client = AlphaClient(token: alphaToken, session: urlSession)
       let loader = UnreadSnapshotLoader(source: client)
       do {
         let groups = try await loadGroupStates(account: account)
@@ -807,11 +1224,14 @@ import UserNotifications
         guard generation == current else { return }
         // 网络读取边界期间不改状态；全部读完后在一次批量中入队并只落盘一次。
         var heads: [(ConversationScope, UnreadHead?)] = [], failed: [ConversationScope] = []
+        var attemptedHeads = 0
+        var lastHeadError: Error?
         for group in groups {
           try Task.checkCancellation()
           let scope = ConversationScope(account: account, group: group.id)
           guard messageAdmission.allows(scope) else { continue }
           if group.unread == 0 { heads.append((scope, nil)); continue }
+          attemptedHeads += 1
           do {
             let head = try await loader.head(scope)
             try Task.checkCancellation()
@@ -821,8 +1241,14 @@ import UserNotifications
             try Task.checkCancellation()
             guard generation == current else { return }
             failed.append(scope)
+            lastHeadError = error
             log.write("警告", "周期读取失败，入队复查", error.localizedDescription)
           }
+        }
+        if failed.isEmpty {
+          setAlphaRESTFailure(nil)
+        } else if attemptedHeads > 0, failed.count == attemptedHeads, let lastHeadError {
+          setAlphaRESTFailure(lastHeadError)
         }
         summaries.batch {
           // 入队前重新校验白名单，扫描期间移出的群不入队。
@@ -832,33 +1258,73 @@ import UserNotifications
         }
         save()
       } catch {
-        if !Task.isCancelled, generation == current { self.error = error.localizedDescription; log.write("错误", "周期扫描失败", error.localizedDescription) }
+        if !Self.isCancellation(error), generation == current {
+          self.error = error.localizedDescription
+          setAlphaRESTFailure(error)
+          log.write("错误", "周期扫描失败", error.localizedDescription)
+        }
       }
     }
   }
-  private func summarizeSnapshot(_ unread: UnreadSnapshot) async throws -> AIResult {
+  func summarizeSnapshot(_ unread: UnreadSnapshot) async throws -> AIResult {
     guard messageAdmission.allows(unread.scope) else { throw CancellationError() }
-    guard !cpaKey.isEmpty else { throw AppFailure.message("请在连接与模型中配置 CPA") }
-    if models.isEmpty { try await fetchCatalog() }
-    try Task.checkCancellation()
     let prefs = preferences
-    guard messageAdmission.allows(unread.scope) else { throw CancellationError() }
-    guard let model = models.first(where: { $0.id == prefs.model }) else { throw AppFailure.message("所选模型不在目录中，请重新选择") }
-    let client = CPAClient(key: cpaKey, systemPrompt: prefs.cpaSystemPrompt, trace: { [weak self] record in
-      guard let self, self.messageAdmission.allows(unread.scope) else { return }
-      var scoped = record
-      scoped.scope = unread.scope.key
-      self.log.record(scoped)
-    })
-    let budget = client.inputBudget(for: model)
-    guard budget > 0 else { throw AppFailure.message("摘要提示词超过所选模型的输入预算，请缩短提示词或更换模型") }
-    let summarizer = SnapshotSummarizer(budget: budget, names: prefs.names, keywords: prefs.keywords,
-                                      selfID: activeAccount?.subjectID ?? "")
-    return try await summarizer.run(unread.messages) { input, ids in
-      try Task.checkCancellation()
-      guard self.messageAdmission.allows(unread.scope) else { throw CancellationError() }
-      self.summaryRequest(unread.scope, stage: input.stage)
-      return try await client.summarize(input, allowedIDs: ids, model: model, reasoning: prefs.reasoning)
+    let config = prefs.summaryConfiguration
+    let modelID = config.model.trimmingCharacters(in: .whitespacesAndNewlines)
+    let requestGeneration = generation
+    let requestKey = cpaKey
+    let requestConfig = config
+    do {
+      guard !requestKey.isEmpty else { throw AppFailure.message("请在连接与模型中配置摘要模型 API Key") }
+      guard !modelID.isEmpty else { throw AppFailure.message("请在连接与模型中填写摘要模型名称") }
+      // 不再自动拉取 /models，直接使用已缓存目录项或保守默认模型对象。
+      let model = models.first(where: { $0.id == modelID }) ?? CatalogModel.fallback(id: modelID)
+      let client = CPAClient(key: requestKey, baseURL: config.baseURL, systemPrompt: prefs.cpaSystemPrompt,
+                             session: urlSession, trace: { [weak self] record in
+        guard let self, self.messageAdmission.allows(unread.scope) else { return }
+        var scoped = record
+        scoped.scope = unread.scope.key
+        self.log.record(scoped)
+      })
+      let budget = client.inputBudget(for: model)
+      guard budget > 0 else { throw AppFailure.message("摘要提示词超过所选模型的输入预算，请缩短提示词或更换模型") }
+      let summarizer = SnapshotSummarizer(budget: budget, names: prefs.names, keywords: prefs.keywords,
+                                        selfID: activeAccount?.subjectID ?? "")
+      let result = try await summarizer.run(unread.messages) { input, ids in
+        try Task.checkCancellation()
+        guard self.messageAdmission.allows(unread.scope) else { throw CancellationError() }
+        self.summaryRequest(unread.scope, stage: input.stage)
+        return try await client.summarize(input, allowedIDs: ids, model: model, reasoning: config.reasoning)
+      }
+      if self.messageAdmission.allows(unread.scope),
+         self.generation == requestGeneration,
+         self.cpaKey == requestKey,
+         self.preferences.summaryConfiguration == requestConfig {
+        self.lastSummaryFailedScope = nil
+        self.clearUpstreamIssue(.summary)
+      }
+      return result
+    } catch {
+      if !Self.isCancellation(error),
+         self.messageAdmission.allows(unread.scope),
+         self.generation == requestGeneration,
+         self.cpaKey == requestKey,
+         self.preferences.summaryConfiguration == requestConfig {
+        let retryAt: Date?
+        if let job = self.summaries.state.jobs[unread.scope.key] {
+          let nextAttempts = job.attempts + 1
+          let delay = min(300, pow(2, Double(min(nextAttempts, 6))) * 5)
+          retryAt = Date().addingTimeInterval(delay)
+        } else {
+          retryAt = nil
+        }
+        self.lastSummaryFailedScope = unread.scope.key
+        self.recordUpstreamIssue(.summary,
+                                 shortStatus: Self.classifySummaryShortStatus(error),
+                                 reason: error.localizedDescription,
+                                 retryAt: retryAt)
+      }
+      throw error
     }
   }
   private func persistSummary(_ state: SummaryState, completion: SummaryCompletion?) throws {
@@ -987,6 +1453,8 @@ import UserNotifications
 }
 enum Page: String, CaseIterable, Identifiable {
   case attention = "需要关注"
+  case mail = "邮件待办"
+  case reminders = "待办事项"
   case summary = "群聊摘要"
   case groups = "监听群聊"
   case rules = "关键词与规则"
@@ -997,6 +1465,8 @@ enum Page: String, CaseIterable, Identifiable {
   var icon: String {
     switch self {
     case .attention: return "circle.inset.filled"
+    case .mail: return "envelope.badge"
+    case .reminders: return "checklist"
     case .summary: return "text.alignleft"
     case .groups: return "square.grid.2x2"
     case .rules: return "command"

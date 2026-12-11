@@ -53,7 +53,7 @@ struct IslandMiniPreview: View {
         Spacer()
         Text("摄像头避让区").font(.system(size: 8)).foregroundStyle(.white.opacity(0.35))
         Spacer()
-        Text(verbatim: "\(store.pendingFocusCount)").font(P5.numeral(12)).foregroundStyle(.white)
+        Text(verbatim: "\(store.totalNotchFocusCount)").font(P5.numeral(12)).foregroundStyle(.white)
       }.padding(.horizontal, 14).frame(height: 28).background(P5.ink)
       IslandPreviewCard()
     }.frame(maxWidth: min(340, (store.preferences.notchExpandedWidth ?? 440) * 0.65))

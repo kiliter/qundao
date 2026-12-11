@@ -8,10 +8,22 @@ import UserNotifications
   @State private var store = AppStore.shared
   var body: some Scene {
     WindowGroup("群岛", id: "main") {
-      ContentView().environment(store).background(WindowReader()).onAppear {
-        AppDelegate.shared?.captureWindow()
-      }
-    }.windowStyle(.hiddenTitleBar).defaultSize(width: 1200, height: 800).commands {
+      ContentView()
+        .environment(store)
+        .background(WindowReader())
+        .onAppear {
+          AppDelegate.shared?.captureWindow()
+        }
+        .onOpenURL { url in
+          _ = store.handleOpenURL(url)
+          delegate.showMain()
+        }
+        .handlesExternalEvents(preferring: Set(["*"]), allowing: Set(["*"]))
+    }
+    .handlesExternalEvents(matching: Set(["*"]))
+    .windowStyle(.hiddenTitleBar)
+    .defaultSize(width: 1200, height: 800)
+    .commands {
       CommandGroup(replacing: .newItem) {}
       CommandGroup(after: .appInfo) {
         Button("打开主窗口") { delegate.showMain() }.keyboardShortcut("o")
@@ -24,6 +36,14 @@ import UserNotifications
     MenuBarExtra {
       Button("打开主窗口") { delegate.showMain() }
       Button("查看需要关注") { NotchController.shared?.expand(pin: true) }
+      Button("邮件待办") {
+        store.page = .mail
+        delegate.showMain()
+      }
+      Button("待办事项") {
+        store.page = .reminders
+        delegate.showMain()
+      }
       Divider()
       Button(store.running ? "暂停监听" : "开始监听") { store.running ? store.stop() : store.start() }
       Button(store.isQuiet ? "关闭免打扰" : "免打扰 1 小时") { store.toggleQuiet() }
@@ -45,73 +65,242 @@ import UserNotifications
       Button("退出群岛") { NSApp.terminate(nil) }
     } label: {
       Image(
-        systemName: store.pendingFocusCount == 0
+        systemName: store.totalNotchFocusCount == 0
           ? "circle.bottomhalf.filled" : "bubble.left.and.exclamationmark.bubble.right.fill")
     }
   }
 }
 @MainActor
+private final class MainWindowDelegate: NSObject, NSWindowDelegate {
+  weak var owner: AppDelegate?
+  weak var forwardedDelegate: NSWindowDelegate?
+
+  init(owner: AppDelegate) {
+    self.owner = owner
+    super.init()
+  }
+
+  override func responds(to aSelector: Selector!) -> Bool {
+    if super.responds(to: aSelector) {
+      return true
+    }
+    return forwardedDelegate?.responds(to: aSelector) ?? false
+  }
+
+  override func forwardingTarget(for aSelector: Selector!) -> Any? {
+    if let forwardedDelegate,
+       !super.responds(to: aSelector),
+       forwardedDelegate.responds(to: aSelector) {
+      return forwardedDelegate
+    }
+    return super.forwardingTarget(for: aSelector)
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    guard let owner, !owner.isTerminating else {
+      return forwardedDelegate?.windowShouldClose?(sender) ?? true
+    }
+    sender.orderOut(nil)
+    owner.syncDockActivationPolicy(mainWindowVisible: false)
+    return false
+  }
+
+  func windowDidDeminiaturize(_ notification: Notification) {
+    forwardedDelegate?.windowDidDeminiaturize?(notification)
+    owner?.syncDockActivationPolicy(mainWindowVisible: true)
+  }
+}
+
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
   static var shared: AppDelegate?
   var mainWindow: NSWindow?
+  private(set) var isTerminating = false
+  private lazy var mainWindowDelegate = MainWindowDelegate(owner: self)
   private var notch: NotchController?
+  private var watchBridge: WatchBridgeService?
   private var wakeObserver: NSObjectProtocol?
+  private var windowWillCloseObserver: NSObjectProtocol?
+
+  static func resolvedActivationPolicy(
+    mode: DockVisibilityMode,
+    isMainWindowOpen: Bool
+  ) -> NSApplication.ActivationPolicy {
+    switch mode {
+    case .alwaysVisible:
+      return .regular
+    case .alwaysHidden:
+      return .accessory
+    case .followWindow:
+      return isMainWindowOpen ? .regular : .accessory
+    }
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     Self.shared = self
-    NSApp.setActivationPolicy(AppStore.shared.preferences.hidesDockIcon ? .accessory : .regular)
+    let initialPolicy = Self.resolvedActivationPolicy(
+      mode: AppStore.shared.preferences.effectiveDockVisibilityMode,
+      isMainWindowOpen: true
+    )
+    _ = NSApp.setActivationPolicy(initialPolicy)
     UNUserNotificationCenter.current().delegate = self
     notch = NotchController(store: AppStore.shared)
+    let bridge = WatchBridgeService(store: AppStore.shared)
+    bridge.start()
+    watchBridge = bridge
+    windowWillCloseObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.willCloseNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] note in
+      guard let closedWindow = note.object as? NSWindow else { return }
+      MainActor.assumeIsolated {
+        guard let self, !self.isTerminating, closedWindow === self.mainWindow else { return }
+        if !closedWindow.isMiniaturized {
+          self.syncDockActivationPolicy(mainWindowVisible: false)
+        }
+      }
+    }
     wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
     ) { _ in
-      Task { @MainActor in await AppStore.shared.refreshGroupStates() }
+      Task { @MainActor in
+        await AppStore.shared.refreshGroupStates()
+        await AppStore.shared.remindersStore.refreshIncompleteBadgeIfAuthorized()
+      }
     }
-    NSApp.activate(ignoringOtherApps: true)
+    if initialPolicy == .regular {
+      NSApp.activate(ignoringOtherApps: true)
+    }
     PerfBenchmark.run(store: AppStore.shared)
     Task {
       let store = AppStore.shared
+      await store.remindersStore.refreshIncompleteBadgeIfAuthorized()
       await store.loadCredentials()
+      store.mailStore.startRealtimePolling()
       if !store.alphaToken.isEmpty { await store.connect() }
       if store.preferences.autoStart, store.configured { store.start() }
     }
   }
+
+  func attachMainWindow(_ window: NSWindow) {
+    mainWindow = window
+    window.isReleasedWhenClosed = false
+    if window.delegate !== mainWindowDelegate {
+      mainWindowDelegate.forwardedDelegate = window.delegate
+      window.delegate = mainWindowDelegate
+    }
+    syncDockActivationPolicy(mainWindowVisible: window.isVisible || window.isMiniaturized)
+  }
+
   func captureWindow() {
-    DispatchQueue.main.async {
-      self.mainWindow =
-        NSApp.windows.first { $0.title == "群岛" && !($0 is NSPanel) } ?? self.mainWindow
+    if let candidate = NSApp.windows.first(where: { $0.title == "群岛" && !($0 is NSPanel) }) {
+      attachMainWindow(candidate)
+    }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      if let candidate = NSApp.windows.first(where: { $0.title == "群岛" && !($0 is NSPanel) }) {
+        self.attachMainWindow(candidate)
+      }
     }
   }
-  /// AppKit 只负责应用激活策略；成功后才把选择写入现有偏好存储。
+
+  func syncDockActivationPolicy(mainWindowVisible: Bool? = nil) {
+    guard !isTerminating else { return }
+    let isOpen = mainWindowVisible ?? (mainWindow.map { $0.isVisible || $0.isMiniaturized } ?? false)
+    let mode = AppStore.shared.preferences.effectiveDockVisibilityMode
+    let targetPolicy = Self.resolvedActivationPolicy(mode: mode, isMainWindowOpen: isOpen)
+    guard NSApp.activationPolicy() != targetPolicy else { return }
+
+    let notchPanels = NSApp.windows.filter { ($0 is NSPanel) && ($0.isVisible || $0.title == "群岛 · 刘海") }
+    _ = NSApp.setActivationPolicy(targetPolicy)
+    DispatchQueue.main.async {
+      for panel in notchPanels {
+        panel.orderFrontRegardless()
+      }
+      NotchController.shared?.layout()
+    }
+  }
+
+  /// AppKit 负责应用激活策略切换；成功后把选择持久化至本地偏好存储。
   @discardableResult
-  func setDockIconHidden(_ hidden: Bool) -> Bool {
-    let visibleWindows = NSApp.windows.filter(\.isVisible)
+  func setDockVisibilityMode(_ mode: DockVisibilityMode) -> Bool {
+    let isOpen = mainWindow.map { $0.isVisible || $0.isMiniaturized } ?? false
+    let targetPolicy = Self.resolvedActivationPolicy(mode: mode, isMainWindowOpen: isOpen)
+    let visibleWindows = NSApp.windows.filter { $0.isVisible && !($0 is NSPanel) }
+    let notchPanels = NSApp.windows.filter { ($0 is NSPanel) && ($0.isVisible || $0.title == "群岛 · 刘海") }
     let keyWindow = NSApp.keyWindow
     let wasActive = NSApp.isActive
-    guard NSApp.setActivationPolicy(hidden ? .accessory : .regular) else { return false }
-    AppStore.shared.update { $0.hideDockIcon = hidden }
-    // 切换激活策略可能重排窗口；保留已打开的窗口和刘海，不强制显示已关闭窗口。
+    if NSApp.activationPolicy() != targetPolicy {
+      guard NSApp.setActivationPolicy(targetPolicy) else { return false }
+    }
+    AppStore.shared.update {
+      $0.dockVisibilityMode = mode
+      $0.hideDockIcon = (mode == .alwaysHidden)
+    }
     DispatchQueue.main.async {
-      for window in visibleWindows { window.orderFront(nil) }
-      if wasActive {
-        NSApp.activate(ignoringOtherApps: true)
-        keyWindow?.makeKeyAndOrderFront(nil)
+      for panel in notchPanels {
+        panel.orderFrontRegardless()
+      }
+      NotchController.shared?.layout()
+      if isOpen {
+        for window in visibleWindows { window.orderFront(nil) }
+        if wasActive {
+          NSApp.activate(ignoringOtherApps: true)
+          keyWindow?.makeKeyAndOrderFront(nil)
+        }
       }
     }
     return true
   }
+
+  @discardableResult
+  func setDockIconHidden(_ hidden: Bool) -> Bool {
+    setDockVisibilityMode(hidden ? .alwaysHidden : .alwaysVisible)
+  }
+
   func showMain() {
-    captureWindow()
+    if mainWindow == nil {
+      if let candidate = NSApp.windows.first(where: { $0.title == "群岛" && !($0 is NSPanel) })
+        ?? NSApp.windows.first(where: { !($0 is NSPanel) }) {
+        attachMainWindow(candidate)
+      }
+    }
+    syncDockActivationPolicy(mainWindowVisible: true)
     NSApp.activate(ignoringOtherApps: true)
     if let mainWindow {
       if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
       mainWindow.makeKeyAndOrderFront(nil)
-    } else {
-      NSApp.windows.first(where: { !($0 is NSPanel) })?.makeKeyAndOrderFront(nil)
+    } else if let fallback = NSApp.windows.first(where: { !($0 is NSPanel) }) {
+      attachMainWindow(fallback)
+      fallback.makeKeyAndOrderFront(nil)
+    }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.isTerminating else { return }
+      NSApp.activate(ignoringOtherApps: true)
+      if let window = self.mainWindow {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+      }
+      NotchController.shared?.layout()
     }
     Task { await AppStore.shared.refreshGroupStates() }
   }
   func applicationDidBecomeActive(_ notification: Notification) {
-    Task { await AppStore.shared.refreshGroupStates() }
+    Task {
+      await AppStore.shared.refreshGroupStates()
+      await AppStore.shared.remindersStore.refreshIncompleteBadgeIfAuthorized()
+    }
+  }
+  func application(_ application: NSApplication, open urls: [URL]) {
+    for url in urls {
+      _ = AppStore.shared.handleOpenURL(url)
+    }
+    showMain()
+  }
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    isTerminating = true
+    return .terminateNow
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
@@ -120,8 +309,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     return true
   }
   func applicationWillTerminate(_ notification: Notification) {
+    isTerminating = true
     MenuPlaceholders.shared.saveWidth()
+    if let windowWillCloseObserver {
+      NotificationCenter.default.removeObserver(windowWillCloseObserver)
+    }
     if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+    watchBridge?.stop()
+    watchBridge = nil
     AppStore.shared.stopGroupStateRefresh()
     AppStore.shared.stop()
     AppStore.shared.saveNow()
@@ -161,8 +356,7 @@ private struct WindowReader: NSViewRepresentable {
     let view = NSView()
     DispatchQueue.main.async {
       if let window = view.window {
-        AppDelegate.shared?.mainWindow = window
-        window.isReleasedWhenClosed = false
+        AppDelegate.shared?.attachMainWindow(window)
       }
     }
     return view

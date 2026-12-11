@@ -46,7 +46,7 @@ struct MainSidebar: View {
         ScrollView {
           VStack(alignment: .leading, spacing: compact ? 4 : 7) {
             sectionTitle("工作空间")
-            ForEach([Page.attention, .summary, .groups]) { nav($0, compact: compact) }
+            ForEach([Page.attention, .mail, .reminders, .summary, .groups]) { nav($0, compact: compact) }
             sectionTitle("偏好设置").padding(.top, compact ? 14 : 22)
             ForEach([Page.rules, .appearance, .connection, .logs]) { nav($0, compact: compact) }
           }.padding(.horizontal, 10).padding(.bottom, 16)
@@ -60,17 +60,17 @@ struct MainSidebar: View {
     Text(title).font(.system(size: 9, weight: .medium)).tracking(3)
       .foregroundStyle(.white.opacity(0.45)).padding(.leading, 14).padding(.bottom, 4)
   }
+  @ViewBuilder
   private func nav(_ page: Page, compact: Bool) -> some View {
     let selected = store.page == page
-    return Button { store.page = page } label: {
-      HStack(spacing: 12) {
-        Image(systemName: page.icon).font(.system(size: 16, weight: .medium)).frame(width: 20)
-        Text(page.rawValue).font(.system(size: 12, weight: selected ? .heavy : .medium))
+    let index = Page.allCases.firstIndex(of: page) ?? 0
+    let button = Button { store.page = page } label: {
+      HStack(spacing: 8) {
+        Image(systemName: page.icon).font(.system(size: 15, weight: .medium)).frame(width: 18)
+        Text(page.rawValue).font(.system(size: 12, weight: selected ? .heavy : .medium)).lineLimit(1).fixedSize()
         Spacer(minLength: 2)
-        if page == .attention && store.pendingFocusCount > 0 {
-          Text(verbatim: "\(store.pendingFocusCount)").font(P5.numeral(13)).foregroundStyle(P5.red)
-        }
-      }.padding(.horizontal, 14).frame(height: compact ? 36 : 42)
+        navBadges(for: page, selected: selected)
+      }.padding(.horizontal, 12).frame(height: compact ? 36 : 42)
         .foregroundStyle(selected ? P5.ink : .white.opacity(0.68))
         .background {
           if selected {
@@ -81,9 +81,49 @@ struct MainSidebar: View {
         .rotationEffect(.degrees(selected ? -1.5 : 0))
         .contentShape(Rectangle())
     }.buttonStyle(.plain)
-      .keyboardShortcut(KeyEquivalent(Character(String((Page.allCases.firstIndex(of: page) ?? 0) + 1))), modifiers: .command)
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityIdentifier("main-nav-\(page.id)")
+
+    if index < 9 {
+      button.keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+    } else {
+      button
+    }
+  }
+
+  @ViewBuilder
+  private func navBadges(for page: Page, selected: Bool) -> some View {
+    switch page {
+    case .attention:
+      HStack(spacing: 4) {
+        P5SplitTodoBadge(
+          todayCount: store.remindersStore.watchedTodayCount,
+          totalCount: store.remindersStore.watchedIncompleteCount,
+          fontSize: 8.8,
+          horizontalPadding: 3.6,
+          verticalPadding: 1.8,
+          onDarkBackground: !selected
+        )
+        if store.totalNotchFocusCount > 0 {
+          Text(verbatim: "\(store.totalNotchFocusCount)")
+            .font(P5.numeral(12.5)).foregroundStyle(P5.red).fixedSize()
+        }
+      }
+    case .mail:
+      let deferredCount = store.mailStore.deferredMails.count
+      if deferredCount > 0 {
+        Text(verbatim: "\(deferredCount)")
+          .font(P5.numeral(13)).foregroundStyle(P5.red).fixedSize()
+      }
+    case .reminders:
+      let allIncomplete = store.remindersStore.smartCounts[.all] ?? 0
+      if allIncomplete > 0 {
+        Text(verbatim: "\(allIncomplete)")
+          .font(P5.numeral(13)).foregroundStyle(P5.red).fixedSize()
+      }
+    default:
+      EmptyView()
+    }
   }
 }
 
