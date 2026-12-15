@@ -8,12 +8,22 @@ public struct SummaryModelInput {
   public let keywords: [String]
   public let selfID: String
   public let stage: String
-  public init(messages: [Message] = [], notes: [String] = [], names: [String], keywords: [String], selfID: String, stage: String) {
-    self.messages = messages; self.notes = notes; self.names = names; self.keywords = keywords; self.selfID = selfID; self.stage = stage
+  public let referenceDate: Date
+  public init(
+    messages: [Message] = [], notes: [String] = [], names: [String], keywords: [String],
+    selfID: String, stage: String, referenceDate: Date = Date()
+  ) {
+    self.messages = messages; self.notes = notes; self.names = names; self.keywords = keywords
+    self.selfID = selfID; self.stage = stage; self.referenceDate = referenceDate
   }
   public func encoded() throws -> Data {
-    try JSONSerialization.data(withJSONObject: [
-      "阶段": stage, "我的账号": selfID, "我的称呼": names, "关注事项": keywords,
+    let refFormatter = DateFormatter()
+    refFormatter.calendar = ReminderItem.gregorianCalendar
+    refFormatter.locale = Locale(identifier: "zh_CN")
+    refFormatter.dateFormat = "yyyy-MM-dd HH:mm EEE"
+    return try JSONSerialization.data(withJSONObject: [
+      "阶段": stage, "参考时间": refFormatter.string(from: referenceDate),
+      "我的账号": selfID, "我的称呼": names, "关注事项": keywords,
       "未读消息": messages.map { ["id": $0.id, "sender_id": $0.senderID, "sender": $0.sender,
         "text": $0.text, "time": $0.timestamp, "mentions": $0.mentions] as [String: Any] },
       "分段整理": notes

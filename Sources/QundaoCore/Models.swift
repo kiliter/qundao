@@ -56,7 +56,14 @@ public struct Attention: Identifiable, Codable, Equatable {
   public var definite: Bool
   public var status: String
   public var remindAt: Date?
-  public init(message: Message, groupName: String, title: String, reason: String, definite: Bool) {
+  /// AI 或规则推断的可选截止日期（yyyy-MM-dd），可选字段兼容旧数据。
+  public var suggestedDueDateISO: String?
+  /// AI 或规则推断的可选截止时刻（HH:mm），可选字段兼容旧数据。
+  public var suggestedDueTimeHHMM: String?
+  public init(
+    message: Message, groupName: String, title: String, reason: String, definite: Bool,
+    suggestedDueDateISO: String? = nil, suggestedDueTimeHHMM: String? = nil
+  ) {
     self.id = message.key
     self.message = message
     self.groupName = groupName
@@ -64,6 +71,8 @@ public struct Attention: Identifiable, Codable, Equatable {
     self.reason = reason
     self.definite = definite
     self.status = "pending"
+    self.suggestedDueDateISO = suggestedDueDateISO
+    self.suggestedDueTimeHHMM = suggestedDueTimeHHMM
   }
 }
 public struct Digest: Identifiable, Codable, Equatable {
@@ -83,9 +92,14 @@ public struct Digest: Identifiable, Codable, Equatable {
   /// 被同群较新且证据完整包含本摘要的相关摘要覆盖（其 ID）；可选字段兼容旧数据。
   /// 覆盖后不再待阅，也不计入小点，历史中保留。
   public var supersededBy: UUID?
+  /// AI 推断的可选截止日期（yyyy-MM-dd），可选字段兼容旧数据。
+  public var suggestedDueDateISO: String?
+  /// AI 推断的可选截止时刻（HH:mm），可选字段兼容旧数据。
+  public var suggestedDueTimeHHMM: String?
   public init(
     accountID: String, groupID: String, groupName: String, text: String, count: Int,
-    evidence: [Message], related: Bool, relevanceReason: String
+    evidence: [Message], related: Bool, relevanceReason: String,
+    suggestedDueDateISO: String? = nil, suggestedDueTimeHHMM: String? = nil
   ) {
     self.related = related
     self.relevanceReason = relevanceReason
@@ -95,6 +109,8 @@ public struct Digest: Identifiable, Codable, Equatable {
     self.text = text
     self.count = count
     self.evidence = evidence
+    self.suggestedDueDateISO = suggestedDueDateISO
+    self.suggestedDueTimeHHMM = suggestedDueTimeHHMM
   }
 }
 public enum DockVisibilityMode: String, Codable, Equatable, CaseIterable, Sendable, Identifiable {

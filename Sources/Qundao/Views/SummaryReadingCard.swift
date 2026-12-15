@@ -46,15 +46,26 @@ struct WeChatMemoActionButton: View {
         }
       }
     } else {
+      let inferred = seed.inferredDue
+      let hasSmartDue = inferred?.isMoreSpecificThanToday() == true
       HStack(spacing: 3) {
         Button {
-          Task { await store.addWeChatMemo(seed, duePreset: .today) }
+          Task { await store.addWeChatMemo(seed) }
         } label: {
-          Label(isAdding ? "加入中…" : "加入备忘", systemImage: "bookmark.fill")
+          Label(
+            isAdding
+              ? "加入中…"
+              : (hasSmartDue ? "加入备忘 · \(inferred!.shortLabel())" : "加入备忘"),
+            systemImage: "bookmark.fill"
+          )
         }
         .buttonStyle(P5ButtonStyle(kind: .secondary, compact: compact))
         .disabled(isAdding)
-        .help("默认添加为「今天（当天）」提醒备忘；点击右侧箭头或右键可选择其他提醒时间与列表")
+        .help(
+          hasSmartDue
+            ? "自动推断提醒时间：\(inferred!.shortLabel())；点击右侧箭头或右键可改选其他时间与列表"
+            : "默认添加为「今天（当天）」提醒备忘；点击右侧箭头或右键可选择其他提醒时间与列表"
+        )
         .accessibilityIdentifier("reading-memo-add-\(seed.recordID)")
         .contextMenu {
           memoCreationMenuItems
@@ -70,15 +81,25 @@ struct WeChatMemoActionButton: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .disabled(isAdding)
-        .help("选择提醒时间（默认今天）或目标提醒列表")
+        .help("选择提醒时间或目标提醒列表")
       }
     }
   }
 
   @ViewBuilder
   private var memoCreationMenuItems: some View {
-    Button("📅 加入今日备忘（今天 · 默认）") {
-      Task { await store.addWeChatMemo(seed, duePreset: .today) }
+    let inferred = seed.inferredDue
+    if let inferred, inferred.isMoreSpecificThanToday() {
+      Button("✨ 加入备忘（\(inferred.smartBadgeLabel())）") {
+        Task { await store.addWeChatMemo(seed) }
+      }
+      Button("📅 今天（当天）提醒") {
+        Task { await store.addWeChatMemo(seed, duePreset: .today) }
+      }
+    } else {
+      Button("📅 加入今日备忘（今天 · 默认）") {
+        Task { await store.addWeChatMemo(seed) }
+      }
     }
     ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
       Button("⏰ \(preset.displayName) 提醒") {
@@ -87,10 +108,10 @@ struct WeChatMemoActionButton: View {
     }
     if store.remindersStore.authState.isAuthorized && !writableCalendars.isEmpty {
       Divider()
-      Menu("写入指定提醒事项列表（今天）") {
+      Menu(inferred?.isMoreSpecificThanToday() == true ? "写入指定提醒事项列表（\(inferred!.smartBadgeLabel())）" : "写入指定提醒事项列表（今天）") {
         ForEach(writableCalendars) { cal in
           Button("加入「\(cal.title)」") {
-            Task { await store.addWeChatMemo(seed, duePreset: .today, targetCalendarID: cal.id) }
+            Task { await store.addWeChatMemo(seed, targetCalendarID: cal.id) }
           }
         }
       }
@@ -200,11 +221,18 @@ struct SummaryReadingCard: View {
             }
           }
         } else {
-          Button("＋ 加入今日备忘（默认今天）") {
-            Task { await store.addWeChatMemo(seed, duePreset: .today) }
+          let inferred = seed.inferredDue
+          if let inferred, inferred.isMoreSpecificThanToday() {
+            Button("＋ 加入备忘（\(inferred.smartBadgeLabel())）") {
+              Task { await store.addWeChatMemo(seed) }
+            }
+          } else {
+            Button("＋ 加入今日备忘（默认今天）") {
+              Task { await store.addWeChatMemo(seed) }
+            }
           }
           Menu("指定时间加入备忘") {
-            ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
+            ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
               Button(preset.displayName) {
                 Task { await store.addWeChatMemo(seed, duePreset: preset) }
               }

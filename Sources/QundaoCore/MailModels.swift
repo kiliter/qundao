@@ -432,4 +432,29 @@ public struct MailRecord: Identifiable, Codable, Equatable, Sendable {
     try container.encode(todos, forKey: .todos)
     try container.encode(analyzedAt, forKey: .analyzedAt)
   }
+
+  /// 为当前邮件（或指定待办草稿）推断提醒日期与时刻：优先采用 AI 提取的 dueDateISO / dueTimeHHMM，缺失时本地解析主题与摘要。
+  public func inferredDue(
+    forTodoID todoID: String? = nil,
+    calendar: Calendar = ReminderItem.gregorianCalendar
+  ) -> InferredReminderDue? {
+    let targetTodo: MailExtractedTodo?
+    if let todoID {
+      targetTodo = todos.first { $0.id == todoID }
+    } else {
+      targetTodo = todos.first { ($0.addedReminderID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? todos.first
+    }
+    return ReminderTimeInferrer.infer(
+      dueDateISO: targetTodo?.dueDateISO,
+      dueTimeHHMM: targetTodo?.dueTimeHHMM,
+      fallbackTexts: [
+        targetTodo?.title ?? "",
+        targetTodo?.detail ?? "",
+        subject,
+        summary,
+      ],
+      referenceDate: receivedAt,
+      calendar: calendar
+    )
+  }
 }

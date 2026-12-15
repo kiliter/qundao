@@ -859,11 +859,12 @@ struct MailTodoPage: View {
           .buttonStyle(P5ButtonStyle(kind: .secondary, compact: true))
           .fixedSize()
 
+          let inferred = record.inferredDue()
           Button {
             Task {
               await mailStore.addMailToReminders(
                 mailID: record.id,
-                duePreset: .today,
+                duePreset: nil,
                 remindersStore: remindersStore
               )
               if activeState == .ignored {
@@ -871,7 +872,11 @@ struct MailTodoPage: View {
               }
             }
           } label: {
-            Text("＋ 直接添加到今日待办")
+            Text(
+              inferred?.isMoreSpecificThanToday() == true
+                ? "＋ 直接添加到待办（\(inferred!.smartBadgeLabel())）"
+                : "＋ 直接添加到今日待办"
+            )
               .font(.system(size: 11, weight: .heavy))
               .lineLimit(1)
               .foregroundStyle(.white)
@@ -1053,17 +1058,39 @@ struct MailTodoPage: View {
   @ViewBuilder
   private func mailContextMenuItems(for record: MailRecord) -> some View {
     if record.lifecycleState != .added {
-      Button("＋ 添加到今日待办") {
-        Task {
-          await mailStore.addMailToReminders(
-            mailID: record.id,
-            duePreset: .today,
-            remindersStore: remindersStore
-          )
+      let inferred = record.inferredDue()
+      if let inferred, inferred.isMoreSpecificThanToday() {
+        Button("＋ 添加到待办（\(inferred.smartBadgeLabel())）") {
+          Task {
+            await mailStore.addMailToReminders(
+              mailID: record.id,
+              duePreset: nil,
+              remindersStore: remindersStore
+            )
+          }
+        }
+      } else {
+        Button("＋ 添加到今日待办") {
+          Task {
+            await mailStore.addMailToReminders(
+              mailID: record.id,
+              duePreset: nil,
+              remindersStore: remindersStore
+            )
+          }
         }
       }
 
       Menu("指定时间添加到待办") {
+        Button("今天（当天）") {
+          Task {
+            await mailStore.addMailToReminders(
+              mailID: record.id,
+              duePreset: .today,
+              remindersStore: remindersStore
+            )
+          }
+        }
         Button("今天 18:00") {
           Task {
             await mailStore.addMailToReminders(
@@ -1151,7 +1178,7 @@ struct MailTodoPage: View {
     title: String,
     detail: String,
     priority: String,
-    preset: ReminderDuePreset,
+    preset: ReminderDuePreset?,
     customDate: Date?,
     customHasTime: Bool?,
     customHour: Int?,
@@ -1197,7 +1224,7 @@ struct MailTodoPage: View {
     title: String,
     detail: String,
     priority: String,
-    preset: ReminderDuePreset,
+    preset: ReminderDuePreset?,
     customDate: Date?,
     customHasTime: Bool?,
     customHour: Int?,
@@ -1373,7 +1400,7 @@ private struct MailDefaultTodayScheduleComposer: View {
     _ title: String,
     _ detail: String,
     _ priority: String,
-    _ preset: ReminderDuePreset,
+    _ preset: ReminderDuePreset?,
     _ customDate: Date?,
     _ customHasTime: Bool?,
     _ customHour: Int?,
@@ -1386,8 +1413,16 @@ private struct MailDefaultTodayScheduleComposer: View {
   @State private var draftTitle: String = ""
   @State private var draftDetail: String = ""
   @State private var priority: String = "medium"
-  @State private var selectedPreset: ReminderDuePreset = .today
+  @State private var selectedPreset: ReminderDuePreset? = nil
   @State private var useCustomDateTime: Bool = false
+
+  private var inferredDue: InferredReminderDue? {
+    record.inferredDue(forTodoID: draftTodoID.isEmpty ? nil : draftTodoID)
+  }
+
+  private var hasSpecificInferredDue: Bool {
+    inferredDue?.isMoreSpecificThanToday() == true
+  }
   @State private var customDate: Date = Date()
   @State private var customIncludeTime: Bool = true
   @State private var customTimeDate: Date = {
@@ -1402,7 +1437,11 @@ private struct MailDefaultTodayScheduleComposer: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 6) {
-        Text("提醒时间（默认今天）：")
+        Text(
+          hasSpecificInferredDue
+            ? "提醒时间（已自动推断）："
+            : "提醒时间（默认今天）："
+        )
           .font(.system(size: 11.5, weight: .black))
           .foregroundStyle(P5.ink)
 
@@ -1437,12 +1476,46 @@ private struct MailDefaultTodayScheduleComposer: View {
         .frame(minWidth: 145, maxWidth: 200)
       }
 
-      // Default-Today Preset Chips + Custom Date/Time Popover Trigger
+      // Smart Inferred + Preset Chips + Custom Date/Time Popover Trigger
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 6) {
+          if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
+            let isSelected = !useCustomDateTime && selectedPreset == nil
+            Button {
+              useCustomDateTime = false
+              selectedPreset = nil
+            } label: {
+              Text(inferred.smartBadgeLabel())
+                .font(.system(size: 11, weight: .heavy))
+                .lineLimit(1)
+                .foregroundStyle(isSelected ? .white : P5.red)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background {
+                  Rectangle()
+                    .fill(isSelected ? P5.red : P5.paper)
+                    .shadow(
+                      color: isSelected ? P5.ink : .clear,
+                      radius: 0,
+                      x: 2,
+                      y: 2
+                    )
+                  Rectangle()
+                    .stroke(isSelected ? P5.ink : P5.red, lineWidth: 1.2)
+                }
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("根据邮件内容自动推断的提醒时间")
+          }
+
           ForEach(ReminderDuePreset.quickAddPresets) { preset in
-            let isSelected = !useCustomDateTime && selectedPreset == preset
-            let isTodayDefault = (preset == .today)
+            let isSelected = !useCustomDateTime && (
+              hasSpecificInferredDue
+                ? (selectedPreset == preset)
+                : ((selectedPreset ?? .today) == preset)
+            )
+            let isTodayDefault = (preset == .today && !hasSpecificInferredDue)
             Button {
               useCustomDateTime = false
               selectedPreset = preset
@@ -1588,9 +1661,9 @@ private struct MailDefaultTodayScheduleComposer: View {
       }
 
       HStack {
-        Button("恢复今天 [默认]") {
+        Button(hasSpecificInferredDue ? "恢复智能推断" : "恢复今天 [默认]") {
           useCustomDateTime = false
-          selectedPreset = .today
+          selectedPreset = nil
           showingCustomPopover = false
         }
         .buttonStyle(P5ButtonStyle(kind: .secondary, compact: true))
@@ -1621,7 +1694,7 @@ private struct MailDefaultTodayScheduleComposer: View {
   private func syncFromRecordIfNeeded(force: Bool) {
     guard force || loadedRecordID != record.id else { return }
     loadedRecordID = record.id
-    selectedPreset = .today
+    selectedPreset = nil
     useCustomDateTime = false
 
     if !forceBlankExtraDraft,

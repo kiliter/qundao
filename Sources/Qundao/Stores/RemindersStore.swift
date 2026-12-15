@@ -456,7 +456,7 @@ final class RemindersStore {
     dueTimeHHMM: String? = nil,
     priorityString: String = "medium",
     targetCalendarID: String? = nil,
-    duePreset: ReminderDuePreset? = .today,
+    duePreset: ReminderDuePreset? = nil,
     explicitDueDate: Date? = nil,
     explicitHasTime: Bool? = nil,
     explicitHour: Int? = nil,
@@ -490,7 +490,7 @@ final class RemindersStore {
     )
 
     let priority = ReminderPriority(mailPriorityString: priorityString)
-    let earlyReminder: EarlyReminderOption = (priority == .high) ? .m15 : .none
+    let earlyReminder: EarlyReminderOption = (priority == .high || schedule.hasTime) ? .m15 : .none
 
     let draft = ReminderDraft(
       calendarId: resolvedCalendarID,
@@ -571,7 +571,7 @@ final class RemindersStore {
       )
     }
 
-    if let duePreset, duePreset != .today {
+    if let duePreset {
       return duePreset.resolve(now: now, calendar: cal)
     }
 
@@ -596,7 +596,7 @@ final class RemindersStore {
       )
     }
 
-    return (duePreset ?? .today).resolve(now: now, calendar: cal)
+    return ReminderDuePreset.today.resolve(now: now, calendar: cal)
   }
 
   // MARK: - WeChat-to-Reminder ("加入备忘") Bridge API
@@ -633,8 +633,10 @@ final class RemindersStore {
     summaryText: String,
     reason: String,
     evidenceLines: [String],
+    dueDateISO: String? = nil,
+    dueTimeHHMM: String? = nil,
     targetCalendarID: String? = nil,
-    duePreset: ReminderDuePreset? = .today,
+    duePreset: ReminderDuePreset? = nil,
     explicitDueDate: Date? = nil,
     explicitHasTime: Bool? = nil,
     explicitHour: Int? = nil,
@@ -691,8 +693,8 @@ final class RemindersStore {
       )
 
       let schedule = resolveBridgeSchedule(
-        dueDateISO: nil,
-        dueTimeHHMM: nil,
+        dueDateISO: dueDateISO,
+        dueTimeHHMM: dueTimeHHMM,
         duePreset: duePreset,
         explicitDueDate: explicitDueDate,
         explicitHasTime: explicitHasTime,
@@ -711,7 +713,7 @@ final class RemindersStore {
         dueTimeMinute: schedule.minute,
         isUrgent: false,
         recurrence: .none,
-        earlyReminder: .none,
+        earlyReminder: schedule.hasTime ? .m15 : .none,
         priority: .medium
       )
 

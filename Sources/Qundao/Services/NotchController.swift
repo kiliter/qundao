@@ -1954,12 +1954,20 @@ private struct NotchMailCard: View {
   let index: Int
   let onOpenInMain: () -> Void
 
-  @State private var selectedPreset: ReminderDuePreset = .today
+  @State private var selectedPreset: ReminderDuePreset? = nil
   @State private var leaving = false
   @State private var stampLabel = "已处理"
   @State private var addHover = false
   @State private var deferHover = false
   @State private var ignoreHover = false
+
+  private var inferredDue: InferredReminderDue? {
+    mail.inferredDue()
+  }
+
+  private var hasSpecificInferredDue: Bool {
+    inferredDue?.isMoreSpecificThanToday() == true
+  }
 
   private var senderText: String {
     let name = mail.senderName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2058,15 +2066,34 @@ private struct NotchMailCard: View {
         )
       }
 
-      // 默认「今天（当天）」快捷提醒时间选择条
+      // 智能推断时间（优先）+ 快捷提醒时间选择条（无推断时默认今天）
       HStack(spacing: 4) {
         Text("⏰ 提醒")
           .font(.system(size: 9.8, weight: .heavy))
           .foregroundStyle(Color(white: 0.36))
           .fixedSize()
 
+        if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
+          let isSelected = selectedPreset == nil
+          Button {
+            selectedPreset = nil
+          } label: {
+            Text(inferred.smartBadgeLabel())
+              .font(.system(size: 9.8, weight: isSelected ? .black : .bold))
+              .foregroundStyle(isSelected ? Color.white : P5.red)
+              .padding(.horizontal, 6.5)
+              .padding(.vertical, 2.5)
+              .background(isSelected ? P5.red : Color.white)
+              .overlay(Rectangle().stroke(isSelected ? Color.black : P5.red, lineWidth: 1))
+          }
+          .buttonStyle(.plain)
+          .help("根据邮件内容自动推断的提醒时间")
+        }
+
         ForEach(ReminderDuePreset.quickAddPresets) { preset in
-          let isSelected = selectedPreset == preset
+          let isSelected = hasSpecificInferredDue
+            ? (selectedPreset == preset)
+            : ((selectedPreset ?? .today) == preset)
           Button {
             selectedPreset = preset
           } label: {
@@ -2191,11 +2218,17 @@ private struct NotchMailCard: View {
     .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0.45), value: leaving)
     .allowsHitTesting(!leaving)
     .contextMenu {
-      Button("＋ 添加到今日待办（默认今天）") {
-        handleAddToReminders(preset: .today)
+      if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
+        Button("＋ 添加到待办（\(inferred.smartBadgeLabel())）") {
+          handleAddToReminders(preset: nil)
+        }
+      } else {
+        Button("＋ 添加到今日待办（默认今天）") {
+          handleAddToReminders(preset: nil)
+        }
       }
       Menu("指定时间添加到待办") {
-        ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
+        ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
           Button(preset.displayName) {
             handleAddToReminders(preset: preset)
           }
@@ -2228,7 +2261,7 @@ private struct NotchMailCard: View {
     .accessibilityElement(children: .contain)
   }
 
-  private func handleAddToReminders(preset: ReminderDuePreset) {
+  private func handleAddToReminders(preset: ReminderDuePreset?) {
     guard !leaving else { return }
     let mailID = mail.id
     Task { @MainActor in
@@ -2509,11 +2542,18 @@ private struct NotchThreadRow: View {
           }
         }
       } else {
-        Button("＋ 加入今日备忘（默认今天）") {
-          Task { await store.addWeChatMemo(latestSeed, duePreset: .today) }
+        let inferred = latestSeed.inferredDue
+        if let inferred, inferred.isMoreSpecificThanToday() {
+          Button("＋ 加入备忘（\(inferred.smartBadgeLabel())）") {
+            Task { await store.addWeChatMemo(latestSeed) }
+          }
+        } else {
+          Button("＋ 加入今日备忘（默认今天）") {
+            Task { await store.addWeChatMemo(latestSeed) }
+          }
         }
         Menu("指定时间加入备忘") {
-          ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
+          ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
             Button(preset.displayName) {
               Task { await store.addWeChatMemo(latestSeed, duePreset: preset) }
             }

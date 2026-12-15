@@ -667,7 +667,7 @@ final class MailStore {
   func addMailToReminders(
     mailID: String,
     specificTodoID: String? = nil,
-    duePreset: ReminderDuePreset = .today,
+    duePreset: ReminderDuePreset? = nil,
     customDueDate: Date? = nil,
     customHasTime: Bool? = nil,
     customHour: Int? = nil,
@@ -727,6 +727,13 @@ final class MailStore {
       let explicitCal = Self.nonEmptyOrNil(targetCalendarID) ?? Self.nonEmptyOrNil(todo.targetCalendarID)
       let resolvedCalID = remindersStore.resolvedMailTargetCalendarID(explicit: explicitCal)
 
+      let inferred = ReminderTimeInferrer.infer(
+        dueDateISO: todo.dueDateISO,
+        dueTimeHHMM: todo.dueTimeHHMM,
+        fallbackTexts: [title, summaryDetail, record.subject, record.summary],
+        referenceDate: record.receivedAt
+      )
+
       do {
         let created = try await remindersStore.createReminderFromMail(
           title: title,
@@ -734,8 +741,8 @@ final class MailStore {
           senderDisplay: senderDisplay,
           originalSubject: record.subject,
           messageURLString: deepLink,
-          dueDateISO: nil,
-          dueTimeHHMM: nil,
+          dueDateISO: inferred?.dueDateISO,
+          dueTimeHHMM: inferred?.dueTimeHHMM,
           priorityString: todo.priority,
           targetCalendarID: resolvedCalID,
           duePreset: customDueDate == nil ? duePreset : nil,

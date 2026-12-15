@@ -1337,7 +1337,8 @@ import UserNotifications
       guard messageAdmission.allows(unread.scope) else { throw CancellationError() }
       candidate.digests.append(Digest(accountID: unread.scope.account, groupID: unread.scope.group, groupName: unread.groupName,
         text: result.summary, count: unread.messages.count, evidence: unread.messages, related: result.relevant,
-        relevanceReason: result.relevanceReason))
+        relevanceReason: result.relevanceReason,
+        suggestedDueDateISO: result.dueDateISO, suggestedDueTimeHHMM: result.dueTimeHHMM))
       candidate.digests = Array(candidate.digests.suffix(500))
       // 与新摘要同一次原子落盘：落盘失败时覆盖标记也不生效。
       DigestCoverage.apply(&candidate.digests)
@@ -1345,8 +1346,12 @@ import UserNotifications
         if let message = unread.messages.first(where: { $0.id == judgment.messageID }),
            message.senderID.isEmpty || message.senderID != activeAccount?.subjectID,
            !candidate.attentions.contains(where: { $0.id == message.key }) {
-          let item = Attention(message: message, groupName: unread.groupName, title: judgment.title,
-                               reason: "AI 判断：\(judgment.reason)", definite: false)
+          let item = Attention(
+            message: message, groupName: unread.groupName, title: judgment.title,
+            reason: "AI 判断：\(judgment.reason)", definite: false,
+            suggestedDueDateISO: judgment.dueDateISO ?? result.dueDateISO,
+            suggestedDueTimeHHMM: judgment.dueTimeHHMM ?? result.dueTimeHHMM
+          )
           candidate.attentions.append(item); newAttentions.append(item)
         }
       }

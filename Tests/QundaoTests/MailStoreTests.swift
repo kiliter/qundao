@@ -317,7 +317,7 @@ final class MailStoreTests: XCTestCase {
       ),
     ]
 
-    // 即使 LLM 返回远期 dueDateISO，默认点击「添加到待办事项」也必须使用默认「今天 (当天)」预设！
+    // LLM 返回明确 dueDateISO + dueTimeHHMM 时，默认添加待办应自动采用该推断时间；显式传 .today 才覆盖为今天。
     MailStoreMockURLProtocol.responder = { _ in
       MailStoreMockURLProtocol.pureSummaryResponseJSON(
         summary: "请核对明细并邮件回复确认。",
@@ -341,16 +341,22 @@ final class MailStoreTests: XCTestCase {
     let firstRecord = try XCTUnwrap(mailStore.records.first(where: { $0.messageID == firstMsgID }))
     let secondRecord = try XCTUnwrap(mailStore.records.first(where: { $0.messageID == secondMsgID }))
 
-    // 1. 默认添加待办 -> 必须落入「今天 (当天)」(hasTime == false, isDueToday == true)，同步计入 今 N 与 待 M
+    // 1. 默认添加待办（duePreset == nil）-> 自动采用 AI 推断出的 2030-05-20 18:00，并计入 待 M
     await mailStore.addMailToReminders(mailID: firstRecord.id, remindersStore: remindersStore)
 
-    let createdToday = try XCTUnwrap(remindersBackend.createdReminders.first)
+    let createdInferred = try XCTUnwrap(remindersBackend.createdReminders.first)
     let expectedDeepLink = "message://%3C20261210.194201.budget@corp.example.com%3E"
-    XCTAssertEqual(createdToday.urlString, expectedDeepLink)
-    XCTAssertTrue(createdToday.notes.contains(expectedDeepLink))
-    XCTAssertFalse(createdToday.hasTime, "默认『今天』预设应为当天待办（无具体时刻）")
-    XCTAssertTrue(createdToday.isDueToday(), "默认添加的待办必须属于今日必做（当天）")
-    XCTAssertEqual(remindersStore.watchedTodayCount, 1)
+    XCTAssertEqual(createdInferred.urlString, expectedDeepLink)
+    XCTAssertTrue(createdInferred.notes.contains(expectedDeepLink))
+    XCTAssertTrue(createdInferred.hasTime, "应采用 AI 推断的具体时刻")
+    XCTAssertEqual(createdInferred.dueTimeHour, 18)
+    XCTAssertEqual(createdInferred.dueTimeMinute, 0)
+    XCTAssertEqual(
+      createdInferred.dueDate,
+      FastTimeParser.parseISODate("2030-05-20"),
+      "默认添加待办应自动采用邮件推断出的截止日期"
+    )
+    XCTAssertEqual(remindersStore.watchedTodayCount, 0)
     XCTAssertEqual(remindersStore.watchedIncompleteCount, 1)
 
     var updatedFirst = try XCTUnwrap(mailStore.records.first(where: { $0.id == firstRecord.id }))
@@ -374,7 +380,7 @@ final class MailStoreTests: XCTestCase {
     )
 
     // 3. 在待办页删除该关联提醒后对账 -> 自动干净退回 .deferred（暂不处理）
-    await remindersStore.deleteReminder(createdToday.id)
+    await remindersStore.deleteReminder(createdInferred.id)
     mailStore.reconcileWithReminders(remindersStore)
     updatedFirst = try XCTUnwrap(mailStore.records.first(where: { $0.id == updatedFirst.id }))
     XCTAssertEqual(updatedFirst.lifecycleState, .deferred, "删除全部关联提醒后应自动退回暂不处理")

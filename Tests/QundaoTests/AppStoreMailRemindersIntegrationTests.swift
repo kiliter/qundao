@@ -675,8 +675,9 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
     XCTAssertEqual(store.mailStore.notchMails.count, 0, "退回暂不处理不应重新弹回刘海")
     XCTAssertEqual(store.remindersStore.watchedTodayCount, 0)
 
-    // 3. 单条微信聊天原文气泡加入备忘（默认今天）与指定时间（明早 09:00）双层切分
+    // 3. 单条微信聊天原文气泡加入备忘：自动从正文推断提醒时间（“今晚” -> 今日 18:00），无时间线索则回退今天，支持显式预设覆盖
     store.snapshot.preferences.accountID = "acc-v2"
+    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
     let singleBubble = Message(
       id: "bubble-88",
       accountID: "acc-v2",
@@ -684,14 +685,31 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       senderID: "peer-dev",
       sender: "后端赵工",
       text: "今晚发版前记得核对网关超时阈值",
-      timestamp: 1_700_000_500_000
+      timestamp: nowMs
     )
     let bubbleSeed = store.memoSeed(forSingleMessage: singleBubble, groupName: "后端联调群")
     let maybeTodayMemo = await store.addWeChatMemo(bubbleSeed)
     let todayMemo = try XCTUnwrap(maybeTodayMemo)
-    XCTAssertTrue(todayMemo.isDueToday(), "单条微信消息加入备忘默认应截止在今天（当天）")
-    XCTAssertFalse(todayMemo.hasTime)
+    XCTAssertTrue(todayMemo.isDueToday(), "含『今晚』的当日微信消息应推断为今天提醒")
+    XCTAssertTrue(todayMemo.hasTime)
+    XCTAssertEqual(todayMemo.dueTimeHour, 18)
+    XCTAssertEqual(todayMemo.dueTimeMinute, 0)
     XCTAssertEqual(store.remindersStore.linkedReminder(forWeChatRecordID: bubbleSeed.recordID)?.id, todayMemo.id)
+
+    let plainBubble = Message(
+      id: "bubble-88-plain",
+      accountID: "acc-v2",
+      groupID: "backend@chatroom",
+      senderID: "peer-dev",
+      sender: "后端赵工",
+      text: "核对一下网关超时阈值配置",
+      timestamp: nowMs + 1000
+    )
+    let plainSeed = store.memoSeed(forSingleMessage: plainBubble, groupName: "后端联调群")
+    let maybePlainMemo = await store.addWeChatMemo(plainSeed)
+    let plainMemo = try XCTUnwrap(maybePlainMemo)
+    XCTAssertTrue(plainMemo.isDueToday(), "无时间线索的微信消息默认回退今天（当天）")
+    XCTAssertFalse(plainMemo.hasTime)
 
     let secondBubble = Message(
       id: "bubble-89",
@@ -710,9 +728,9 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
     XCTAssertEqual(tomorrowMemo.dueTimeHour, 9)
     XCTAssertEqual(tomorrowMemo.dueTimeMinute, 0)
 
-    // 验证「今 N | 待 M」双层切片：1 条在「今天就要处理完」，1 条在「后续待处理」
-    XCTAssertEqual(store.remindersStore.watchedTodayCount, 1)
+    // 验证「今 N | 待 M」双层切片：2 条在「今天就要处理完」（今晚 18:00 + 无时间线索默认今天），1 条在「后续待处理」
+    XCTAssertEqual(store.remindersStore.watchedTodayCount, 2)
     XCTAssertEqual(store.remindersStore.watchedUpcomingReminders.count, 1)
-    XCTAssertEqual(store.remindersStore.watchedIncompleteCount, 2)
+    XCTAssertEqual(store.remindersStore.watchedIncompleteCount, 3)
   }
 }

@@ -92,6 +92,18 @@ extension AppStore {
     var summaryText: String
     var reason: String
     var evidenceLines: [String]
+    var suggestedDueDateISO: String? = nil
+    var suggestedDueTimeHHMM: String? = nil
+    var referenceDate: Date = Date()
+
+    var inferredDue: InferredReminderDue? {
+      ReminderTimeInferrer.infer(
+        dueDateISO: suggestedDueDateISO,
+        dueTimeHHMM: suggestedDueTimeHHMM,
+        fallbackTexts: [summaryText] + evidenceLines.reversed(),
+        referenceDate: referenceDate
+      )
+    }
 
     static func evidenceLines(from messages: [Message], highlightedIDs: Set<String> = [], limit: Int = 5) -> [String] {
       guard !messages.isEmpty, limit > 0 else { return [] }
@@ -129,6 +141,8 @@ extension AppStore {
 
   func memoSeed(for digest: Digest, tags: [Attention] = []) -> WeChatMemoSeed {
     let highlightIDs = Set(tags.map { $0.message.id })
+    let refDate = digest.evidence.map(\.date).max() ?? digest.date
+    let tagWithDue = tags.first { ($0.suggestedDueDateISO ?? "").isEmpty == false || ($0.suggestedDueTimeHHMM ?? "").isEmpty == false }
     return WeChatMemoSeed(
       recordID: digest.id.uuidString,
       accountID: digest.accountID,
@@ -137,7 +151,10 @@ extension AppStore {
       preferredTitle: nil,
       summaryText: digest.text,
       reason: digest.relevanceReason,
-      evidenceLines: WeChatMemoSeed.evidenceLines(from: digest.evidence, highlightedIDs: highlightIDs)
+      evidenceLines: WeChatMemoSeed.evidenceLines(from: digest.evidence, highlightedIDs: highlightIDs),
+      suggestedDueDateISO: digest.suggestedDueDateISO ?? tagWithDue?.suggestedDueDateISO,
+      suggestedDueTimeHHMM: digest.suggestedDueTimeHHMM ?? tagWithDue?.suggestedDueTimeHHMM,
+      referenceDate: refDate
     )
   }
 
@@ -158,7 +175,10 @@ extension AppStore {
       preferredTitle: attention.title,
       summaryText: summary,
       reason: attention.reason,
-      evidenceLines: WeChatMemoSeed.evidenceLines(from: [attention.message], highlightedIDs: [attention.message.id])
+      evidenceLines: WeChatMemoSeed.evidenceLines(from: [attention.message], highlightedIDs: [attention.message.id]),
+      suggestedDueDateISO: attention.suggestedDueDateISO,
+      suggestedDueTimeHHMM: attention.suggestedDueTimeHHMM,
+      referenceDate: attention.message.date
     )
   }
 
@@ -195,15 +215,16 @@ extension AppStore {
       preferredTitle: nil,
       summaryText: summary,
       reason: sender.isEmpty ? "微信单条消息备忘" : "来自 \(sender) 的单条微信消息",
-      evidenceLines: WeChatMemoSeed.evidenceLines(from: [message], highlightedIDs: [message.id])
+      evidenceLines: WeChatMemoSeed.evidenceLines(from: [message], highlightedIDs: [message.id]),
+      referenceDate: message.date
     )
   }
 
-  /// 将微信群聊摘要或单条关注消息写入系统「提醒事项」备忘（默认截止在今天当天，纯本地/EventKit 操作，绝不改变微信未读状态）。
+  /// 将微信群聊摘要或单条关注消息写入系统「提醒事项」备忘（未指定预设时自动推断提醒时间，无法推断则默认今天；纯本地/EventKit 操作，绝不改变微信未读状态）。
   @discardableResult
   func addWeChatMemo(
     _ seed: WeChatMemoSeed,
-    duePreset: ReminderDuePreset = .today,
+    duePreset: ReminderDuePreset? = nil,
     explicitDueDate: Date? = nil,
     explicitHasTime: Bool? = nil,
     explicitHour: Int? = nil,
@@ -223,6 +244,7 @@ extension AppStore {
     let resolvedAccount = seed.accountID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? preferences.accountID
       : seed.accountID
+    let inferred = seed.inferredDue
 
     do {
       let created = try await remindersStore.createReminderFromWeChat(
@@ -234,6 +256,8 @@ extension AppStore {
         summaryText: seed.summaryText,
         reason: seed.reason,
         evidenceLines: seed.evidenceLines,
+        dueDateISO: inferred?.dueDateISO,
+        dueTimeHHMM: inferred?.dueTimeHHMM,
         targetCalendarID: targetCalendarID,
         duePreset: explicitDueDate == nil ? duePreset : nil,
         explicitDueDate: explicitDueDate,

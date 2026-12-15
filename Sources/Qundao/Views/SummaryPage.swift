@@ -83,11 +83,18 @@ struct SummaryBrowser: View {
           store.inspectReminder(linked.id)
         }
       } else {
-        Button("＋ 将本群最新摘要加入今日备忘") {
-          Task { await store.addWeChatMemo(seed, duePreset: .today) }
+        let inferred = seed.inferredDue
+        if let inferred, inferred.isMoreSpecificThanToday() {
+          Button("＋ 将本群最新摘要加入备忘（\(inferred.smartBadgeLabel())）") {
+            Task { await store.addWeChatMemo(seed) }
+          }
+        } else {
+          Button("＋ 将本群最新摘要加入今日备忘") {
+            Task { await store.addWeChatMemo(seed) }
+          }
         }
         Menu("指定时间加入备忘") {
-          ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
+          ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
             Button(preset.displayName) {
               Task { await store.addWeChatMemo(seed, duePreset: preset) }
             }
@@ -210,14 +217,21 @@ struct ChatTranscript: View {
                     }
                   }
                 } else {
-                  Button("＋ 将此条消息加入今日备忘（默认今天）") {
-                    Task { await store.addWeChatMemo(msgSeed, duePreset: .today) }
+                  let inferred = msgSeed.inferredDue
+                  if let inferred, inferred.isMoreSpecificThanToday() {
+                    Button("＋ 将此条消息加入备忘（\(inferred.smartBadgeLabel())）") {
+                      Task { await store.addWeChatMemo(msgSeed) }
+                    }
+                  } else {
+                    Button("＋ 将此条消息加入今日备忘（默认今天）") {
+                      Task { await store.addWeChatMemo(msgSeed) }
+                    }
                   }
                   Button("📅 明早 09:00 提醒此条消息") {
                     Task { await store.addWeChatMemo(msgSeed, duePreset: .tomorrow09) }
                   }
                   Menu("更多提醒时间加入备忘") {
-                    ForEach([ReminderDuePreset.today18, .friday18, .nextMonday09, .noDate]) { preset in
+                    ForEach([ReminderDuePreset.today, .today18, .friday18, .nextMonday09, .noDate]) { preset in
                       Button(preset.displayName) {
                         Task { await store.addWeChatMemo(msgSeed, duePreset: preset) }
                       }

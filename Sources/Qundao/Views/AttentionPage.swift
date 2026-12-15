@@ -742,11 +742,18 @@ struct AttentionBrowser: View {
           store.inspectReminder(linked.id)
         }
       } else {
-        Button("＋ 将本群最新关注加入今日备忘") {
-          Task { await store.addWeChatMemo(latestSeed, duePreset: .today) }
+        let inferred = latestSeed.inferredDue
+        if let inferred, inferred.isMoreSpecificThanToday() {
+          Button("＋ 将本群最新关注加入备忘（\(inferred.smartBadgeLabel())）") {
+            Task { await store.addWeChatMemo(latestSeed) }
+          }
+        } else {
+          Button("＋ 将本群最新关注加入今日备忘") {
+            Task { await store.addWeChatMemo(latestSeed) }
+          }
         }
         Menu("指定时间加入备忘") {
-          ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
+          ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
             Button(preset.displayName) {
               Task { await store.addWeChatMemo(latestSeed, duePreset: preset) }
             }
@@ -1030,13 +1037,31 @@ private struct AttentionWatchedReminderRow: View {
 private struct AttentionNotchMailReadingCard: View {
   let mail: MailRecord
   let remindersStore: RemindersStore
-  let onAddTodo: (ReminderDuePreset) -> Void
+  let onAddTodo: (ReminderDuePreset?) -> Void
   let onDefer: () -> Void
   let onIgnore: () -> Void
   let onOpenMail: () -> Void
   var onOpenInMailPage: () -> Void = {}
 
-  @State private var selectedPreset: ReminderDuePreset = .today
+  @State private var selectedPreset: ReminderDuePreset? = nil
+
+  private var inferredDue: InferredReminderDue? {
+    mail.inferredDue()
+  }
+
+  private var hasSpecificInferredDue: Bool {
+    inferredDue?.isMoreSpecificThanToday() == true
+  }
+
+  private var effectiveScheduleBadge: String {
+    if let selectedPreset {
+      return selectedPreset.shortBadge
+    }
+    if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
+      return inferred.smartBadgeLabel()
+    }
+    return ReminderDuePreset.today.shortBadge
+  }
 
   private var senderLabel: String {
     let name = mail.senderName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1099,7 +1124,7 @@ private struct AttentionNotchMailReadingCard: View {
             .font(.system(size: 13, weight: .heavy))
             .foregroundStyle(P5.ink)
           let prio = ReminderPriority(mailPriorityString: todo.priority)
-          Text("优先级：\(prio.filterDisplayName) · 写入提醒时间：\(selectedPreset.shortBadge)")
+          Text("优先级：\(prio.filterDisplayName) · 写入提醒时间：\(effectiveScheduleBadge)")
             .font(.system(size: 11))
             .foregroundStyle(P5.secondary)
         }
@@ -1109,15 +1134,34 @@ private struct AttentionNotchMailReadingCard: View {
         .overlay(Rectangle().stroke(P5.ink, lineWidth: 1.2))
       }
 
-      // 默认选中「今天 [默认]」的提醒时间选择条
+      // 智能推断时间（优先）+ 快捷预设选择条
       HStack(spacing: 6) {
         Text("⏰ 提醒时间：")
           .font(.system(size: 11, weight: .heavy))
           .foregroundStyle(P5.ink)
           .fixedSize()
 
+        if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
+          let isSelected = selectedPreset == nil
+          Button {
+            selectedPreset = nil
+          } label: {
+            Text(inferred.smartBadgeLabel())
+              .font(.system(size: 10.5, weight: isSelected ? .black : .bold))
+              .foregroundStyle(isSelected ? Color.white : P5.red)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3.5)
+              .background(isSelected ? P5.red : P5.paper)
+              .overlay(Rectangle().stroke(isSelected ? P5.ink : P5.red, lineWidth: 1))
+          }
+          .buttonStyle(.plain)
+          .help("根据邮件内容自动推断的提醒时间")
+        }
+
         ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
-          let isSelected = selectedPreset == preset
+          let isSelected = hasSpecificInferredDue
+            ? (selectedPreset == preset)
+            : ((selectedPreset ?? .today) == preset)
           Button {
             selectedPreset = preset
           } label: {
@@ -1187,11 +1231,17 @@ private struct AttentionNotchMailReadingCard: View {
     .padding(.top, 4)
     .padding(.bottom, 5)
     .contextMenu {
-      Button("＋ 添加到今日待办（默认今天）") {
-        onAddTodo(.today)
+      if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
+        Button("＋ 添加到待办（\(inferred.smartBadgeLabel())）") {
+          onAddTodo(nil)
+        }
+      } else {
+        Button("＋ 添加到今日待办（默认今天）") {
+          onAddTodo(nil)
+        }
       }
       Menu("指定时间添加到待办") {
-        ForEach([ReminderDuePreset.today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
+        ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
           Button(preset.displayName) {
             onAddTodo(preset)
           }
