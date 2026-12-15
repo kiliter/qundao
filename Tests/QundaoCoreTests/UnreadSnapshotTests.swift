@@ -71,38 +71,32 @@ final class UnreadSnapshotTests: XCTestCase {
   }
 }
 
-private final class AlphaStub: URLProtocol {
-  static var responder: ((URLRequest) throws -> Data)?
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func startLoading() {
-    do {
-      let data = try Self.responder!(request)
-      client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self)
-    } catch { client?.urlProtocol(self, didFailWithError: error) }
-  }
-  override func stopLoading() {}
-}
 final class AlphaSnapshotTransportTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    CoreTestURLProtocol.reset()
+  }
+  override func tearDown() {
+    CoreTestURLProtocol.reset()
+    super.tearDown()
+  }
   func testActualAlphaClientPaginatesCompleteUnreadAndKeepsUpperBound() async throws {
-    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [AlphaStub.self]
     var pageLimits: [Int] = []
-    AlphaStub.responder = { req in
+    CoreTestURLProtocol.setOKDataResponder { req in
       XCTAssertEqual(req.httpMethod, "GET")
-      let query = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)!.queryItems!
-      let args = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value!) })
+      let query = try XCTUnwrap(URLComponents(url: try XCTUnwrap(req.url), resolvingAgainstBaseURL: false)?.queryItems)
+      let args = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
       XCTAssertEqual(args["account"], "a")
-      let offset = Int(args["offset"] ?? "0")!
+      let offset = try XCTUnwrap(Int(args["offset"] ?? "0"))
       var payload: [String: Any] = ["status": "ok", "account_id": "a", "offset": offset]
-      if req.url!.path == "/api/v1/sessions" {
+      if req.url?.path == "/api/v1/sessions" {
         payload["items"] = [["id": "g@chatroom", "display_name": "群", "unread_count": 401]]
         payload["hasMore"] = false
       } else {
-        XCTAssertEqual(req.url!.path, "/api/v1/messages")
+        XCTAssertEqual(req.url?.path, "/api/v1/messages")
         XCTAssertEqual(args["username"], "g@chatroom")
         XCTAssertEqual(args["order"], "desc")
-        let limit = Int(args["limit"]!)!
+        let limit = try XCTUnwrap(Int(try XCTUnwrap(args["limit"])))
         if args["end"] != nil { XCTAssertEqual(args["end"], "0"); pageLimits.append(limit) }
         let rows = Array((1...401).reversed().dropFirst(offset).prefix(limit)).map { n in
           ["id": "local-\(n)", "server_id": "S\(n)", "conversation_id": "g@chatroom", "sender_id": "other",
@@ -113,7 +107,7 @@ final class AlphaSnapshotTransportTests: XCTestCase {
       }
       return try JSONSerialization.data(withJSONObject: payload)
     }
-    let source = AlphaClient(token: "synthetic", session: URLSession(configuration: config))
+    let source = AlphaClient(token: "synthetic", session: CoreTestURLProtocol.makeSession())
     let snapshot = try await UnreadSnapshotLoader(source: source).load(ConversationScope(account: "a", group: "g@chatroom"))
     XCTAssertEqual(snapshot.messages.count, 401); XCTAssertEqual(snapshot.messages.first?.id, "S1")
     XCTAssertEqual(snapshot.messages.last?.id, "S401"); XCTAssertEqual(pageLimits, [200, 200, 1])

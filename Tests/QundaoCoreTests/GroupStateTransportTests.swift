@@ -1,36 +1,37 @@
 import XCTest
 @testable import QundaoCore
 
-private final class GroupStateAlphaStub: URLProtocol {
-  static var response: (() throws -> [String: Any])?
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func startLoading() {
-    do {
-      var payload = try Self.response!()
-      let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? []
-      let offset = Int(query.first { $0.name == "offset" }!.value!)!
-      payload["status"] = "ok"; payload["account_id"] = "a"; payload["offset"] = offset
-      if payload["hasMore"] as? Bool == true { payload["nextOffset"] = offset + (payload["items"] as? [Any] ?? []).count }
-      let data = try JSONSerialization.data(withJSONObject: payload)
-      client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: data)
-      client?.urlProtocolDidFinishLoading(self)
-    } catch { client?.urlProtocol(self, didFailWithError: error) }
-  }
-  override func stopLoading() {}
-}
-
 @MainActor final class GroupStateTransportTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    CoreTestURLProtocol.reset()
+  }
+  override func tearDown() {
+    CoreTestURLProtocol.reset()
+    super.tearDown()
+  }
   private func source() -> AlphaClient {
-    let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [GroupStateAlphaStub.self]
-    return AlphaClient(token: "synthetic", session: URLSession(configuration: config))
+    AlphaClient(token: "synthetic", session: CoreTestURLProtocol.makeSession())
+  }
+  private func setSessionsResponder(_ block: @escaping () throws -> [String: Any]) {
+    CoreTestURLProtocol.setJSONResponder { request in
+      var payload = try block()
+      let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+      let offsetRaw = try XCTUnwrap(query.first { $0.name == "offset" }?.value)
+      let offset = try XCTUnwrap(Int(offsetRaw))
+      payload["status"] = "ok"
+      payload["account_id"] = "a"
+      payload["offset"] = offset
+      if payload["hasMore"] as? Bool == true {
+        payload["nextOffset"] = offset + (payload["items"] as? [Any] ?? []).count
+      }
+      return (200, payload)
+    }
   }
 
   func testAlphaUnreadCountTransitionsThroughRealTransportParser() async throws {
     var unread: Any = 8
-    GroupStateAlphaStub.response = {
+    setSessionsResponder {
       ["items": [["id": "g@chatroom", "display_name": "群", "unread_count": unread]], "hasMore": false]
     }
     let client = source()
@@ -43,7 +44,7 @@ private final class GroupStateAlphaStub: URLProtocol {
     }
   }
   func testAlphaActivityTimestampIsPreservedForUnreadOrdering() async throws {
-    GroupStateAlphaStub.response = {
+    setSessionsResponder {
       ["items": [["id": "g@chatroom", "display_name": "群", "unread_count": 2,
                    "last_activity_unix_ms": "1792560000000"]], "hasMore": false]
     }
@@ -53,7 +54,7 @@ private final class GroupStateAlphaStub: URLProtocol {
 
   func testMissingOrInvalidCountsNeverClearPreviousUnread() async throws {
     var row: [String: Any] = ["id": "g@chatroom", "display_name": "群", "unread_count": 7]
-    GroupStateAlphaStub.response = { ["items": [row], "hasMore": false] }
+    setSessionsResponder { ["items": [row], "hasMore": false] }
     let client = source()
     let sync = GroupStateSynchronizer(account: "a", load: client.groups)
     _ = try await sync.refresh(account: "a")
@@ -70,7 +71,7 @@ private final class GroupStateAlphaStub: URLProtocol {
 
   func testInvalidLaterPageCannotPartiallyReplaceGroupState() async throws {
     var call = 0
-    GroupStateAlphaStub.response = {
+    setSessionsResponder {
       call += 1
       if call == 1 {
         return ["items": [["id": "g@chatroom", "display_name": "群", "unread_count": 0]], "hasMore": true]

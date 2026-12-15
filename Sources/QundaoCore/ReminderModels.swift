@@ -557,18 +557,18 @@ public struct ReminderItem: Identifiable, Equatable, Hashable, Codable, Sendable
   public var lastModifiedDate: Date?
 
   public var isMailLink: Bool {
-    urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("message://")
+    MailURLBuilder.isMailDeepLink(urlString)
   }
 
   public var isWeChatLink: Bool {
     WeChatDeepLinkBuilder.parse(urlString) != nil
   }
 
-  public static let gregorianCalendar: Calendar = {
+  public static var gregorianCalendar: Calendar {
     var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = .current
+    cal.timeZone = .autoupdatingCurrent
     return cal
-  }()
+  }
 
   public var dueDateTime: Date? {
     Self.computeDueDateTime(
@@ -859,20 +859,14 @@ public enum FastTimeParser {
     return (hour, minute)
   }
 
-  /// Strictly parses `"yyyy-MM-dd"` into `startOfDay` in the provided calendar.
-  public static func parseISODate(_ raw: String?, calendar: Calendar = ReminderItem.gregorianCalendar) -> Date? {
-    guard let raw else { return nil }
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
-    guard parts.count == 3,
-          parts[0].count == 4,
-          let year = Int(parts[0]),
-          let month = Int(parts[1]),
-          let day = Int(parts[2]),
-          (1...12).contains(month),
-          (1...31).contains(day) else {
-      return nil
-    }
+  /// Strictly constructs and validates a calendar date (rejecting invalid days like Feb 30), returning `startOfDay`.
+  public static func makeVerifiedStartOfDay(
+    year: Int,
+    month: Int,
+    day: Int,
+    calendar: Calendar = ReminderItem.gregorianCalendar
+  ) -> Date? {
+    guard (1...12).contains(month), (1...31).contains(day) else { return nil }
     var comps = DateComponents()
     comps.calendar = calendar
     comps.timeZone = calendar.timeZone
@@ -885,6 +879,21 @@ public enum FastTimeParser {
       return nil
     }
     return calendar.startOfDay(for: date)
+  }
+
+  /// Strictly parses `"yyyy-MM-dd"` into `startOfDay` in the provided calendar.
+  public static func parseISODate(_ raw: String?, calendar: Calendar = ReminderItem.gregorianCalendar) -> Date? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 3,
+          parts[0].count == 4,
+          let year = Int(parts[0]),
+          let month = Int(parts[1]),
+          let day = Int(parts[2]) else {
+      return nil
+    }
+    return makeVerifiedStartOfDay(year: year, month: month, day: day, calendar: calendar)
   }
 }
 
@@ -908,8 +917,10 @@ public enum WeChatDeepLinkBuilder {
   }
 
   public static func parse(_ urlString: String) -> (accountID: String, groupID: String, recordID: String)? {
+    guard !urlString.isEmpty else { return nil }
     let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty,
+    guard trimmed.count > 16,
+          trimmed.range(of: "qundao://wechat", options: [.anchored, .caseInsensitive]) != nil,
           let comps = URLComponents(string: trimmed),
           comps.scheme?.lowercased() == "qundao",
           comps.host?.lowercased() == "wechat",

@@ -1,26 +1,17 @@
 import XCTest
 @testable import QundaoCore
 
-private final class RESTStub: URLProtocol {
-  static var reply: ((URLRequest) throws -> (Int, [String: Any]))?
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func startLoading() {
-    do {
-      let (status, body) = try Self.reply!(request)
-      client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
-        httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: try JSONSerialization.data(withJSONObject: body))
-      client?.urlProtocolDidFinishLoading(self)
-    } catch { client?.urlProtocol(self, didFailWithError: error) }
-  }
-  override func stopLoading() {}
-}
-
 @MainActor final class AlphaRESTTransportTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    CoreTestURLProtocol.reset()
+  }
+  override func tearDown() {
+    CoreTestURLProtocol.reset()
+    super.tearDown()
+  }
   private func client() -> AlphaClient {
-    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [RESTStub.self]
-    return AlphaClient(token: "secret-test-token", session: URLSession(configuration: config))
+    AlphaClient(token: "secret-test-token", session: CoreTestURLProtocol.makeSession())
   }
   private func query(_ request: URLRequest) -> [String: String] {
     Dictionary(uniqueKeysWithValues: (URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? []).map { ($0.name, $0.value ?? "") })
@@ -34,7 +25,7 @@ private final class RESTStub: URLProtocol {
      "offset": offset, "hasMore": next != nil, "nextOffset": next as Any? ?? NSNull()]
   }
   func testAccountsUseRESTGetWithHeaderOnlyAuthentication() async throws {
-    RESTStub.reply = { request in
+    CoreTestURLProtocol.setJSONResponder { request in
       XCTAssertEqual(request.url?.path, "/api/v1/accounts")
       XCTAssertEqual(request.httpMethod, "GET"); XCTAssertNil(request.httpBody)
       XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer secret-test-token")
@@ -47,7 +38,7 @@ private final class RESTStub: URLProtocol {
   }
   func testSessionsUseRawPageOffsetAcrossPrivateAndGroupRows() async throws {
     var offsets: [Int] = []
-    RESTStub.reply = { request in
+    CoreTestURLProtocol.setJSONResponder { request in
       XCTAssertEqual(request.url?.path, "/api/v1/sessions"); XCTAssertEqual(request.httpMethod, "GET")
       let query = self.query(request); XCTAssertEqual(query["account"], "a")
       XCTAssertNil(query["include_hidden"], "REST 不接受 MCP 的布尔字符串参数")
@@ -64,7 +55,7 @@ private final class RESTStub: URLProtocol {
   }
   func testSecondRangeAndMillisecondFilteringContinueAcrossEmptyBoundaryPages() async throws {
     var offsets: [Int] = []
-    RESTStub.reply = { request in
+    CoreTestURLProtocol.setJSONResponder { request in
       XCTAssertEqual(request.url?.path, "/api/v1/messages")
       let query = self.query(request)
       XCTAssertEqual(query["account"], "a"); XCTAssertEqual(query["username"], "g@chatroom")
@@ -88,7 +79,7 @@ private final class RESTStub: URLProtocol {
   }
   func testCursorCannotCrossAccountGroupOrRangeAndOldMcpCursorIsRejectedBeforeRequest() async throws {
     var calls = 0
-    RESTStub.reply = { _ in calls += 1; return (200, self.response([self.row(1_000)], next: 1)) }
+    CoreTestURLProtocol.setJSONResponder { _ in calls += 1; return (200, self.response([self.row(1_000)], next: 1)) }
     let source = client()
     let first = try await source.messages(account: "a", group: "g@chatroom", after: nil, before: 2_000, cursor: nil)
     let cursor = try XCTUnwrap(first.cursor)
@@ -104,22 +95,22 @@ private final class RESTStub: URLProtocol {
     let invalid: [(String, Any)] = [("account_id", "b"), ("talker", "h@chatroom"), ("offset", 1),
                                    ("nextOffset", 0), ("nextOffset", 2), ("hasMore", "true")]
     for (key, value) in invalid {
-      RESTStub.reply = { _ in var result = self.response([self.row(1000)], next: 1); result[key] = value; return (200, result) }
+      CoreTestURLProtocol.setJSONResponder { _ in var result = self.response([self.row(1000)], next: 1); result[key] = value; return (200, result) }
       do { _ = try await client().messages(account: "a", group: "g@chatroom", after: nil, before: nil, cursor: nil); XCTFail("非法字段 \(key) 应失败") }
       catch {}
     }
-    RESTStub.reply = { _ in (200, self.response([self.row(1000, group: "wrong@chatroom")])) }
+    CoreTestURLProtocol.setJSONResponder { _ in (200, self.response([self.row(1000, group: "wrong@chatroom")])) }
     do { _ = try await client().messages(account: "a", group: "g@chatroom", after: nil, before: nil, cursor: nil); XCTFail("行级群聊不符") }
     catch {}
   }
   func testLargeServerIDIsPreservedAndErrorBodyNeverLeaksIntoErrorLog() async throws {
-    RESTStub.reply = { _ in
+    CoreTestURLProtocol.setJSONResponder { _ in
       var row = self.row(1000); row["server_id"] = UInt64(9_223_372_036_854_775_809)
       return (200, self.response([row]))
     }
     let page = try await client().messages(account: "a", group: "g@chatroom", after: nil, before: nil, cursor: nil)
     XCTAssertEqual(page.messages.first?.id, "9223372036854775809")
-    RESTStub.reply = { _ in (500, ["error": "禁止写日志的聊天原文 secret-test-token"]) }
+    CoreTestURLProtocol.setJSONResponder { _ in (500, ["error": "禁止写日志的聊天原文 secret-test-token"]) }
     do { _ = try await client().accounts(); XCTFail("服务错误应失败") }
     catch {
       XCTAssertFalse(error.localizedDescription.contains("禁止写日志"))

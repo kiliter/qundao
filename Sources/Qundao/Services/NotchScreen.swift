@@ -25,16 +25,19 @@ struct NotchScreen: Identifiable, Equatable {
 
   @MainActor
   static func connected() -> [NotchScreen] {
-    NSScreen.screens.enumerated().compactMap { index, screen in
+    var seenIDs: Set<String> = []
+    return NSScreen.screens.enumerated().compactMap { index, screen in
       guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
       let displayID = number.uint32Value
-      // 使用显示器 UUID，避免重启、排列调整后按数组下标选错屏幕。
-      let id: String
+      // 使用显示器 UUID，避免重启、排列调整后按数组下标选错屏幕；若镜像/虚拟屏偶发重复则附加 displayID 保证唯一。
+      let baseID: String
       if let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() {
-        id = CFUUIDCreateString(nil, uuid) as String
+        baseID = CFUUIDCreateString(nil, uuid) as String
       } else {
-        id = "display-\(displayID)"
+        baseID = "display-\(displayID)"
       }
+      let id = seenIDs.insert(baseID).inserted ? baseID : "\(baseID)-\(displayID)"
+      seenIDs.insert(id)
       var cameraWidth: CGFloat = 90
       if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
         cameraWidth = max(160, right.minX - left.maxX)

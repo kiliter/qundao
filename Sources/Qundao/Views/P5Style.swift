@@ -8,7 +8,18 @@ enum P5 {
   static let red = Color(red: 0.902, green: 0, blue: 0.071)
   static let warn = Color(red: 1.0, green: 0.722, blue: 0.0)
   static let ok = Color(red: 0.153, green: 0.788, blue: 0.373)
+  static let okStrong = Color(red: 0.086, green: 0.639, blue: 0.290)
+  static let memoGreen = Color(red: 0.114, green: 0.514, blue: 0.282)
+  static let memoGreenSoft = Color(red: 0.902, green: 0.957, blue: 0.925)
+  static let statusDotGreen = Color(red: 0.65, green: 0.86, blue: 0.72)
+  static let infoBlue = Color(red: 0.043, green: 0.420, blue: 0.796)
+  static let infoBlueSoft = Color(red: 0.906, green: 0.945, blue: 0.984)
+  static let redSoft = Color(red: 0.992, green: 0.910, blue: 0.918)
+  static let warnSoft = Color(red: 1.0, green: 0.957, blue: 0.840)
   static let paper = Color(red: 0.969, green: 0.961, blue: 0.941)
+  static let sidebarPaper = Color(red: 0.918, green: 0.906, blue: 0.875)
+  static let fieldPaper = Color(red: 0.980, green: 0.976, blue: 0.965)
+  static let line = Color(red: 0.839, green: 0.827, blue: 0.796)
   static let ink = Color(red: 0.067, green: 0.067, blue: 0.067)
   static let dark = Color(white: 0.11)
   static let grey = Color(white: 0.55)
@@ -21,18 +32,57 @@ enum P5 {
   static func heavy(_ size: CGFloat) -> Font { .system(size: size, weight: .black) }
   /// 数字与时间：斜体粗字。
   static func numeral(_ size: CGFloat) -> Font { .system(size: size, weight: .heavy).italic().monospacedDigit() }
+  static func mono(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+    .system(size: size, weight: weight, design: .monospaced).monospacedDigit()
+  }
+
+  private static let hexCacheLock = NSLock()
+  private static var hexColorCache: [String: Color] = [:]
+
+  /// 线程安全的十六进制颜色解析与缓存（例如 `#E60012` / `E60012`）。
+  static func cachedColor(_ rawHex: String, fallback: Color = P5.red) -> Color {
+    let key = rawHex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    guard !key.isEmpty else { return fallback }
+    hexCacheLock.lock()
+    if let hit = hexColorCache[key] {
+      hexCacheLock.unlock()
+      return hit
+    }
+    hexCacheLock.unlock()
+
+    var hex = key
+    if hex.hasPrefix("#") { hex.removeFirst() }
+    guard hex.count == 6, let value = UInt64(hex, radix: 16) else {
+      return fallback
+    }
+    let parsed = Color(
+      red: Double((value >> 16) & 0xFF) / 255.0,
+      green: Double((value >> 8) & 0xFF) / 255.0,
+      blue: Double(value & 0xFF) / 255.0
+    )
+
+    hexCacheLock.lock()
+    if hexColorCache.count >= 256 {
+      hexColorCache.removeAll(keepingCapacity: true)
+    }
+    hexColorCache[key] = parsed
+    hexCacheLock.unlock()
+    return parsed
+  }
 }
 
 /// 平行四边形：`slant` 为顶边相对底边右移的比例（负值向左倾）。
 struct P5Slant: Shape {
   var slant: CGFloat = 0.06
   func path(in rect: CGRect) -> Path {
-    let dx = rect.width * slant
+    let clamped = min(rect.width, max(-rect.width, rect.width * slant))
+    let posShift = max(0, clamped)
+    let negShift = min(0, clamped)
     var path = Path()
-    path.move(to: CGPoint(x: rect.minX + max(0, dx), y: rect.minY))
-    path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-    path.addLine(to: CGPoint(x: rect.maxX - max(0, dx), y: rect.maxY))
-    path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+    path.move(to: CGPoint(x: rect.minX + posShift, y: rect.minY))
+    path.addLine(to: CGPoint(x: rect.maxX + negShift, y: rect.minY))
+    path.addLine(to: CGPoint(x: rect.maxX - posShift, y: rect.maxY))
+    path.addLine(to: CGPoint(x: rect.minX - negShift, y: rect.maxY))
     path.closeSubpath()
     return path
   }
@@ -230,7 +280,7 @@ struct P5Tags: View {
 struct P5HazardStripe: View {
   var stripeWidth: CGFloat = 7
   var gapWidth: CGFloat = 7
-  var background: Color = Color(red: 0.067, green: 0.067, blue: 0.067)
+  var background: Color = P5.ink
   var body: some View {
     Canvas(rendersAsynchronously: true) { context, size in
       guard size.width > 0, size.height > 0 else { return }
@@ -306,7 +356,7 @@ struct P5SplitTodoBadge: View {
 
   private var leftBackground: Color {
     if todayCount > 0 { return P5.red }
-    if totalCount > 0 { return Color(red: 0.086, green: 0.639, blue: 0.290) }
+    if totalCount > 0 { return P5.okStrong }
     return onDarkBackground ? Color(white: 0.18) : Color(white: 0.88)
   }
 

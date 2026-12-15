@@ -3,141 +3,14 @@ import QundaoCore
 import XCTest
 @testable import Qundao
 
-private final class StubIntegrationMailSource: MailSourceProtocol, @unchecked Sendable {
-  var running = true
-  var headers: [MailHeaderItem] = []
-  var bodiesByID: [String: String] = [:]
-  private(set) var fetchHeadersCallCount = 0
-  private(set) var launchCallCount = 0
-
-  func isMailAppRunning() -> Bool { running }
-  func launchMailApp() async -> Bool {
-    launchCallCount += 1
-    running = true
-    return true
-  }
-  func fetchAccountNames() async throws -> [String] { ["合成邮箱"] }
-  func fetchRecentHeaders(since cutoffDate: Date, maxCount: Int, accountFilter: Set<String>) async throws -> [MailHeaderItem] {
-    fetchHeadersCallCount += 1
-    return headers
-  }
-  func fetchMessageContent(messageID: String, accountName: String, mailboxName: String) async throws -> String {
-    bodiesByID[MailURLBuilder.normalizeMessageID(messageID)] ?? "合成邮件正文"
-  }
-}
-
-private final class StubIntegrationURLProtocol: URLProtocol {
-  private static let lock = NSLock()
-  nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
-
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-  override func startLoading() {
-    let h = Self.lock.withLock { Self.handler }
-    guard let h else {
-      client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
-      return
-    }
-    do {
-      let (resp, data) = try h(request)
-      client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: data)
-      client?.urlProtocolDidFinishLoading(self)
-    } catch {
-      client?.urlProtocol(self, didFailWithError: error)
-    }
-  }
-
-  override func stopLoading() {}
-}
-
-private final class StubIntegrationRemindersBackend: RemindersBackendProtocol, @unchecked Sendable {
-  var auth: RemindersAuthState = .notDetermined
-  var nextGrantedAuth: RemindersAuthState = .fullAccess
-  private(set) var requestAccessCount = 0
-  var calendars: [ReminderCalendarItem] = [
-    ReminderCalendarItem(
-      id: "cal-memo",
-      title: "工作备忘",
-      colorHex: "#E60012",
-      sourceTitle: "iCloud",
-      sourceIdentifier: "src-icloud",
-      isDefault: true,
-      allowsModifications: true
-    )
-  ]
-  var reminders: [ReminderItem] = []
-  private var seq = 1
-
-  func authorizationStatus() -> RemindersAuthState { auth }
-  func requestFullAccess() async throws -> RemindersAuthState {
-    requestAccessCount += 1
-    auth = nextGrantedAuth
-    return auth
-  }
-  func availableSources() -> [ReminderSourceInfo] { [ReminderSourceInfo(id: "src-icloud", title: "iCloud")] }
-  func fetchAll() async throws -> (calendars: [ReminderCalendarItem], reminders: [ReminderItem]) {
-    guard auth.isAuthorized else { throw RemindersBackendError.notAuthorized }
-    return (calendars, reminders)
-  }
-  func createReminder(_ draft: ReminderDraft) async throws -> ReminderItem {
-    guard auth.isAuthorized else { throw RemindersBackendError.notAuthorized }
-    let id = "int-rem-\(seq)"
-    seq += 1
-    let item = ReminderItem(
-      id: id,
-      externalId: "ext-\(id)",
-      calendarId: draft.calendarId,
-      title: draft.title,
-      notes: draft.notes,
-      urlString: draft.urlString,
-      dueDate: draft.dueDate,
-      hasTime: draft.hasTime,
-      dueTimeHour: draft.dueTimeHour,
-      dueTimeMinute: draft.dueTimeMinute,
-      isUrgent: draft.isUrgent,
-      recurrence: draft.recurrence,
-      earlyReminder: draft.earlyReminder,
-      priority: draft.priority,
-      isCompleted: false,
-      creationDate: Date()
-    )
-    reminders.insert(item, at: 0)
-    return item
-  }
-  func updateReminder(_ item: ReminderItem) async throws -> ReminderItem {
-    guard let idx = reminders.firstIndex(where: { $0.id == item.id }) else {
-      throw RemindersBackendError.reminderNotFound
-    }
-    reminders[idx] = item
-    return item
-  }
-  func deleteReminder(id: String) async throws {
-    reminders.removeAll { $0.id == id }
-  }
-  func createCalendar(title: String, colorHex: String, sourceIdentifier: String?) async throws -> ReminderCalendarItem {
-    let cal = ReminderCalendarItem(id: "cal-\(UUID().uuidString)", title: title, colorHex: colorHex, sourceTitle: "iCloud")
-    calendars.append(cal)
-    return cal
-  }
-  func updateCalendar(id: String, title: String, colorHex: String) async throws -> ReminderCalendarItem {
-    guard let idx = calendars.firstIndex(where: { $0.id == id }) else { throw RemindersBackendError.calendarNotFound }
-    calendars[idx].title = title
-    calendars[idx].colorHex = colorHex
-    return calendars[idx]
-  }
-  func deleteCalendar(id: String) async throws {
-    calendars.removeAll { $0.id == id }
-    reminders.removeAll { $0.calendarId == id }
-  }
-  func startObservingChanges(_ onChange: @escaping @Sendable () -> Void) {}
-  func stopObservingChanges() {}
-}
-
 final class AppStoreMailRemindersIntegrationTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    AppTestURLProtocol.reset()
+  }
+
   override func tearDown() {
-    StubIntegrationURLProtocol.handler = nil
+    AppTestURLProtocol.reset()
     super.tearDown()
   }
 
@@ -153,17 +26,16 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       try? FileManager.default.removeItem(at: root)
     }
 
-    let urlConfig = URLSessionConfiguration.ephemeral
-    urlConfig.protocolClasses = [StubIntegrationURLProtocol.self]
-    let session = URLSession(configuration: urlConfig)
+    let session = AppTestURLProtocol.makeSession()
 
-    let mailSource = StubIntegrationMailSource()
+    let mailSource = TestMockMailSource(isRunning: true, accounts: ["合成邮箱"])
     let stateDir = root.appendingPathComponent("state", isDirectory: true)
     let store = AppStore(
       disk: DiskStore(directory: stateDir),
       configFile: AppConfigFile(url: root.appendingPathComponent("config/config.toml")),
       log: EventLog(directory: root.appendingPathComponent("logs")),
       urlSession: session,
+      remindersStore: RemindersStore(backend: TestMockRemindersBackend.withDefaultMailCalendar(), defaults: defaults),
       mailSource: mailSource,
       userDefaults: defaults
     )
@@ -247,7 +119,7 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
         receivedAt: Date()
       )
     ]
-    StubIntegrationURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let inner = #"{"category":"需要处理","summary":"确认NDA条款","hasTodo":true,"todos":[{"title":"确认NDA第7条","detail":"核对零留存条款","dueDateISO":"2026-12-12","dueTimeHHMM":"18:00","priority":"high"}]}"#
       let payload: [String: Any] = [
         "status": "completed",
@@ -278,7 +150,7 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
         receivedAt: Date()
       )
     )
-    StubIntegrationURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let resp = HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
       return (resp, Data(#"{"error":{"message":"invalid key"}}"#.utf8))
     }
@@ -302,11 +174,9 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       try? FileManager.default.removeItem(at: root)
     }
 
-    let urlConfig = URLSessionConfiguration.ephemeral
-    urlConfig.protocolClasses = [StubIntegrationURLProtocol.self]
-    let session = URLSession(configuration: urlConfig)
+    let session = AppTestURLProtocol.makeSession()
 
-    let mailSource = StubIntegrationMailSource()
+    let mailSource = TestMockMailSource(isRunning: true, accounts: ["合成邮箱"])
     mailSource.headers = [
       MailHeaderItem(
         messageID: "toggle-on-001@synthetic.example.com",
@@ -318,7 +188,7 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       )
     ]
 
-    StubIntegrationURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       if req.url?.path.hasPrefix("/api/v1/") == true {
         if req.url?.path == "/api/v1/sessions" {
           let sessions = Data(#"{"status":"ok","account_id":"acc-1","items":[],"hasMore":false,"offset":0,"scanComplete":true}"#.utf8)
@@ -346,6 +216,7 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       configFile: AppConfigFile(url: root.appendingPathComponent("config/config.toml")),
       log: EventLog(directory: root.appendingPathComponent("logs")),
       urlSession: session,
+      remindersStore: RemindersStore(backend: TestMockRemindersBackend.withDefaultMailCalendar(), defaults: defaults),
       mailSource: mailSource,
       userDefaults: defaults
     )
@@ -391,14 +262,15 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       try? FileManager.default.removeItem(at: root)
     }
 
-    let backend = StubIntegrationRemindersBackend()
+    let backend = TestMockRemindersBackend.withDefaultMailCalendar(id: "cal-memo", title: "工作备忘", auth: .notDetermined)
     let remStore = RemindersStore(backend: backend, defaults: defaults)
     let store = AppStore(
       disk: DiskStore(directory: root.appendingPathComponent("state", isDirectory: true)),
       configFile: AppConfigFile(url: root.appendingPathComponent("config/config.toml")),
       log: EventLog(directory: root.appendingPathComponent("logs")),
+      urlSession: AppTestURLProtocol.makeSession(),
       remindersStore: remStore,
-      mailSource: StubIntegrationMailSource(),
+      mailSource: TestMockMailSource(isRunning: true, accounts: ["合成邮箱"]),
       userDefaults: defaults
     )
     defer {
@@ -550,7 +422,9 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       disk: DiskStore(directory: stateDir),
       configFile: AppConfigFile(url: root.appendingPathComponent("config/config.toml")),
       log: EventLog(directory: root.appendingPathComponent("logs")),
-      mailSource: StubIntegrationMailSource(),
+      urlSession: AppTestURLProtocol.makeSession(),
+      remindersStore: RemindersStore(backend: TestMockRemindersBackend.withDefaultMailCalendar(), defaults: defaults),
+      mailSource: TestMockMailSource(isRunning: true, accounts: ["合成邮箱"]),
       userDefaults: defaults
     )
     defer {
@@ -590,10 +464,8 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       try? FileManager.default.removeItem(at: root)
     }
 
-    let mailSource = StubIntegrationMailSource()
-    mailSource.running = false
-    let backend = StubIntegrationRemindersBackend()
-    backend.auth = .fullAccess
+    let mailSource = TestMockMailSource(isRunning: false, accounts: ["合成邮箱"])
+    let backend = TestMockRemindersBackend.withDefaultMailCalendar(id: "cal-memo", title: "工作备忘", auth: .fullAccess)
     let remStore = RemindersStore(backend: backend, defaults: defaults)
     await remStore.refreshIncompleteBadgeIfAuthorized()
 
@@ -601,6 +473,7 @@ final class AppStoreMailRemindersIntegrationTests: XCTestCase {
       disk: DiskStore(directory: root.appendingPathComponent("state", isDirectory: true)),
       configFile: AppConfigFile(url: root.appendingPathComponent("config/config.toml")),
       log: EventLog(directory: root.appendingPathComponent("logs")),
+      urlSession: AppTestURLProtocol.makeSession(),
       remindersStore: remStore,
       mailSource: mailSource,
       userDefaults: defaults

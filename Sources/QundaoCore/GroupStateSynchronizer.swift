@@ -2,7 +2,7 @@ import Foundation
 
 /// Alpha 的会话状态独立于消息补查和摘要进度，同一账号共享一次正在进行的读取。
 @MainActor public final class GroupStateSynchronizer {
-  public struct State {
+  public struct State: Equatable, Sendable {
     public var account: String
     public var groups: [ChatGroup]
     public var lastSync: Date?
@@ -17,9 +17,12 @@ import Foundation
   private var request: UInt64 = 0
   private var inFlight: (id: UInt64, task: Task<[ChatGroup], Error>)?
 
-  public init(account: String = "", cachedGroups: [ChatGroup] = [],
-              now: @escaping () -> Date = Date.init,
-              load: @escaping (String) async throws -> [ChatGroup]) {
+  public init(
+    account: String = "",
+    cachedGroups: [ChatGroup] = [],
+    now: @escaping () -> Date = Date.init,
+    load: @escaping (String) async throws -> [ChatGroup]
+  ) {
     state = State(account: account, groups: cachedGroups)
     self.now = now
     self.load = load

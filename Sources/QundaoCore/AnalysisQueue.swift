@@ -1,8 +1,8 @@
 import Foundation
 
-/// 每个群只有一个等待槽位；执行期间到达的消息形成下一批。
-public struct AnalysisQueue {
-  public struct Slot {
+/// 历史兼容槽位队列（当前生产摘要调度已统一收敛至 `SummaryCoordinator`，保留本结构供既有 CoreTests 兼容且保持零警告）。
+public struct AnalysisQueue: Sendable {
+  public struct Slot: Sendable {
     public var first: Date
     public var last: Date
     public var urgent: Bool

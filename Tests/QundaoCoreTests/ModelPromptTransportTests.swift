@@ -1,52 +1,28 @@
 import XCTest
 @testable import QundaoCore
 
-private final class ModelPromptStub: URLProtocol {
-  static var responder: ((URLRequest) throws -> Data)?
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func startLoading() {
-    do {
-      let data = try Self.responder!(request)
-      client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
-        httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: data)
-      client?.urlProtocolDidFinishLoading(self)
-    } catch { client?.urlProtocol(self, didFailWithError: error) }
-  }
-  override func stopLoading() {}
-}
-
 final class ModelPromptTransportTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    CoreTestURLProtocol.reset()
+  }
+  override func tearDown() {
+    CoreTestURLProtocol.reset()
+    super.tearDown()
+  }
   private func message(_ text: String = "合成待办", id: String = "1") -> Message {
     Message(id: id, accountID: "test", groupID: "g", senderID: "other", sender: "测试同事", text: text, timestamp: 1)
   }
   private func session() -> URLSession {
-    let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [ModelPromptStub.self]
-    return URLSession(configuration: config)
+    CoreTestURLProtocol.makeSession()
   }
   private func model(context: Int = 131_072) throws -> CatalogModel {
     try ModelCatalog.parse(Data("{\"data\":[{\"id\":\"test-model\",\"context_window\":\(context)}]}".utf8))[0]
   }
-  private func requestBody(_ request: URLRequest) throws -> [String: Any] {
-    var data = request.httpBody ?? Data()
-    if request.httpBody == nil {
-      let stream = try XCTUnwrap(request.httpBodyStream)
-      stream.open(); defer { stream.close() }
-      var buffer = [UInt8](repeating: 0, count: 4_096)
-      while true {
-        let count = stream.read(&buffer, maxLength: buffer.count)
-        if count < 0 { throw stream.streamError ?? AppFailure.message("测试请求正文读取失败") }
-        if count == 0 { break }
-        data.append(buffer, count: count)
-      }
-    }
-    return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-  }
   private func cpaResponse() throws -> Data {
     let result = AIResult(summary: "已整理", relevant: false, relevanceReason: "无需关注", evidenceIDs: [], judgements: [])
     let output = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
-    return try JSONSerialization.data(withJSONObject: ["status": "completed", "output": [["content": [["type": "output_text", "text": output]]]]])
+    return try CoreTestHTTP.responsesEnvelopeData(outputText: output)
   }
   func testDefaultsBlankFallbackAndPromptUTF8Limit() throws {
     XCTAssertEqual(ModelPrompts.effectiveSummary(nil), ModelPrompts.summaryDefault)
@@ -61,8 +37,8 @@ final class ModelPromptTransportTests: XCTestCase {
     let custom = "按事项输出责任人、待确认问题。\n" + String(repeating: "保留依据。", count: 300)
     let model = try model(), client = CPAClient(key: "synthetic-key", systemPrompt: custom, session: session())
     var capturedInstructions = ""
-    ModelPromptStub.responder = { request in
-      let body = try self.requestBody(request)
+    CoreTestURLProtocol.setOKDataResponder { request in
+      let body = try CoreTestHTTP.readJSONObject(request)
       capturedInstructions = body["instructions"] as! String
       XCTAssertTrue(capturedInstructions.contains(custom))
       XCTAssertFalse(capturedInstructions.contains(ModelPrompts.summaryDefault))
@@ -83,7 +59,7 @@ final class ModelPromptTransportTests: XCTestCase {
     let payload = SummaryModelInput(messages: [message(String(repeating: "x", count: client.inputBudget(for: model)))],
                                      names: [], keywords: [], selfID: "me", stage: "完整未读摘要")
     XCTAssertLessThan(try payload.encoded().count, model.inputBudget)
-    ModelPromptStub.responder = { _ in XCTFail("超预算时不应发送请求"); return Data() }
+    CoreTestURLProtocol.setOKDataResponder { _ in XCTFail("超预算时不应发送请求"); return Data() }
     do {
       _ = try await client.summarize(payload, allowedIDs: ["1"], model: model, reasoning: "")
       XCTFail("完整指令应占用正文预算")
@@ -97,8 +73,8 @@ final class ModelPromptTransportTests: XCTestCase {
   }
   func testJevCustomBusinessRulesReplaceDefaultsWithoutChangingWireSchema() async throws {
     let custom = "相关规则：关注发布风险。回应规则：仅在明确请求确认时提醒。"
-    ModelPromptStub.responder = { request in
-      let body = try self.requestBody(request)
+    CoreTestURLProtocol.setOKDataResponder { request in
+      let body = try CoreTestHTTP.readJSONObject(request)
       XCTAssertEqual(Set(body.keys), ["model", "state", "questions"])
       let questions = body["questions"] as! [String: [String: Any]]
       XCTAssertEqual(Set(questions.keys), ["related_0", "response_0"])

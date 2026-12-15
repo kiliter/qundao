@@ -7,11 +7,25 @@ final class AppStoreReviewTests: XCTestCase {
   private func fixture(blockConfig: Bool = false) throws -> (AppStore, URL) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("群岛状态审查-\(UUID())", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let suiteName = "cn.kiliter.qundao.tests.review.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    addTeardownBlock {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
     let configDirectory = root.appendingPathComponent("config", isDirectory: true)
     if blockConfig { try Data("合成不可写父路径".utf8).write(to: configDirectory) }
-    let store = AppStore(disk: DiskStore(directory: root.appendingPathComponent("state")),
+    let remindersBackend = TestMockRemindersBackend.withDefaultMailCalendar()
+    let remindersStore = RemindersStore(backend: remindersBackend, defaults: defaults)
+    let store = AppStore(
+      disk: DiskStore(directory: root.appendingPathComponent("state")),
       configFile: AppConfigFile(url: configDirectory.appendingPathComponent("config.toml")),
-      log: EventLog(directory: root.appendingPathComponent("logs")))
+      log: EventLog(directory: root.appendingPathComponent("logs")),
+      urlSession: AppTestURLProtocol.makeSession(),
+      remindersStore: remindersStore,
+      mailSource: TestMockMailSource(isRunning: false),
+      userDefaults: defaults
+    )
     return (store, root)
   }
 
@@ -242,11 +256,14 @@ final class AppStoreReviewTests: XCTestCase {
 
   @MainActor
   private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-    for _ in 0..<200 {
-      if condition() { return }
-      try? await Task.sleep(nanoseconds: 5_000_000)
-    }
-    XCTFail("合成异步操作未按预期完成", file: file, line: line)
+    await waitUntilTestCondition(
+      timeoutIterations: 200,
+      stepNanoseconds: 5_000_000,
+      message: "合成异步操作未按预期完成",
+      file: file,
+      line: line,
+      condition
+    )
   }
 }
 
@@ -270,10 +287,14 @@ private final class DecisionGate {
     guard requests.indices.contains(index), let continuation = requests[index].continuation else { return }
     requests[index].continuation = nil
     let value = related ? 0.99 : 0.01
-    let data = try! JSONSerialization.data(withJSONObject: ["answers": [
-      "related_0": ["type": "noul", "noul": value], "response_0": ["type": "noul", "noul": value]
-    ]])
-    continuation.resume(returning: try! JevClient.parse(data, messages: requests[index].messages))
+    do {
+      let data = try JSONSerialization.data(withJSONObject: ["answers": [
+        "related_0": ["type": "noul", "noul": value], "response_0": ["type": "noul", "noul": value]
+      ]])
+      continuation.resume(returning: try JevClient.parse(data, messages: requests[index].messages))
+    } catch {
+      continuation.resume(throwing: error)
+    }
   }
   func finishAll() {
     for index in requests.indices {

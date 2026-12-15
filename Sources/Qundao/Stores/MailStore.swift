@@ -17,6 +17,10 @@ final class MailStore {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
 
+    var hasActiveTask: Bool {
+      lock.withLock { task != nil }
+    }
+
     func replace(with newTask: Task<Void, Never>?) {
       let old: Task<Void, Never>? = lock.withLock {
         let previous = task
@@ -63,29 +67,23 @@ final class MailStore {
   let userDefaults: UserDefaults
   var mailOpener: ((URL) -> Void)?
 
-  // MARK: - Observable State (Strict 3-State Lifecycle)
+  // MARK: - Observable State (Strict 3-State Lifecycle & Single-Pass Derived Caches)
 
   private(set) var records: [MailRecord] = []
+  /// 每次 `records` 增删或状态流转时递增，供视图层轻量订阅，避免全表拼接字符串比较。
+  private(set) var recordsRevision: Int = 0
 
-  /// 当前仍展示在顶部刘海中的新邮件（应用内生命周期已属于 `.deferred` 暂不处理，且 `dismissedFromNotch == false`）。
-  var notchMails: [MailRecord] {
-    records.filter(\.isVisibleInNotch)
-  }
+  /// 当前仍展示在顶部刘海中的新邮件（应用内生命周期属于 `.deferred` 且 `dismissedFromNotch == false`）。
+  private(set) var notchMails: [MailRecord] = []
 
   /// 状态 1：暂不处理（包含刘海待决策新邮件、从刘海收起的邮件及近 N 天去重拉取的邮件）。
-  var deferredMails: [MailRecord] {
-    records.filter { $0.lifecycleState == .deferred }
-  }
+  private(set) var deferredMails: [MailRecord] = []
 
   /// 状态 2：已添加待办事项（至少存在一条有效关联的本机提醒事项）。
-  var addedMails: [MailRecord] {
-    records.filter { $0.lifecycleState == .added }
-  }
+  private(set) var addedMails: [MailRecord] = []
 
   /// 状态 3：已忽略（无关联提醒事项且用户明确设为忽略）。
-  var ignoredMails: [MailRecord] {
-    records.filter { $0.lifecycleState == .ignored }
-  }
+  private(set) var ignoredMails: [MailRecord] = []
 
   var realtimeEnabled: Bool {
     didSet {
@@ -153,8 +151,10 @@ final class MailStore {
   @ObservationIgnored private let workspaceObservers = WorkspaceObserverBox()
   @ObservationIgnored private var isPollingLoopActive = false
   @ObservationIgnored private var isPollingInFlight = false
-  @ObservationIgnored private var pollCompletionWaiters: [CheckedContinuation<Void, Never>] = []
+  @ObservationIgnored private var pollCompletionWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
   @ObservationIgnored private var inFlightReminderAddMailIDs: Set<String> = []
+  /// 内存增量去重键集合（与本地数据库同步），消除每轮轮询主线程查询 SQLite `processedMessageIDs()`。
+  @ObservationIgnored private var knownMailKeys: Set<String> = []
   @ObservationIgnored private let maxAnalyzeConcurrency = 2
   @ObservationIgnored private let activeProbeIntervalNanoseconds: UInt64 = 15_000_000_000
 
@@ -213,6 +213,7 @@ final class MailStore {
       if !normalizedChanges.isEmpty {
         try? persistence.upsertBatch(normalizedChanges)
       }
+      knownMailKeys.removeAll(keepingCapacity: true)
       applySortedRecords(loaded)
     } catch {
       reportError("读取本地邮件待办记录失败：\(error.localizedDescription)", notifyFailure: false)
@@ -226,13 +227,16 @@ final class MailStore {
 
   private func mergeAccountsFromRecords(_ extraAccounts: [String] = []) {
     var known = availableAccounts
-    for name in extraAccounts where !name.isEmpty && !known.contains(name) {
+    var seen = Set(known)
+    for name in extraAccounts where !name.isEmpty && seen.insert(name).inserted {
       known.append(name)
     }
-    for rec in records where !rec.accountName.isEmpty && !known.contains(rec.accountName) {
+    for rec in records where !rec.accountName.isEmpty && seen.insert(rec.accountName).inserted {
       known.append(rec.accountName)
     }
-    availableAccounts = known
+    if availableAccounts != known {
+      availableAccounts = known
+    }
   }
 
   // MARK: - Apple Mail Active Liveness Probe & Reconnect
@@ -298,12 +302,18 @@ final class MailStore {
         : detail
       mailIssue = UpstreamIssue(kind: .mail, shortStatus: "探活失败", reason: reason)
     }
+    syncRecoveryProbeLoop()
   }
 
   private func updateMailIssue(_ issue: UpstreamIssue?) {
-    guard mailIssue != issue else { return }
-    mailIssue = issue
-    notifyMailHealth()
+    let changed = mailIssue != issue
+    if changed {
+      mailIssue = issue
+    }
+    syncRecoveryProbeLoop()
+    if changed {
+      notifyMailHealth()
+    }
   }
 
   private func notifyMailHealth() {
@@ -360,7 +370,8 @@ final class MailStore {
             app.bundleIdentifier == "com.apple.mail" else { return }
       Task { @MainActor [weak self] in
         guard let self, self.isPollingLoopActive else { return }
-        await self.probeMailNow()
+        self.isMailAppRunning = false
+        self.updateMailIssue(Self.makeNotRunningIssue())
       }
     }
 
@@ -389,6 +400,18 @@ final class MailStore {
       }
     }
     pollingTaskBox.replace(with: pollTask)
+    syncRecoveryProbeLoop()
+  }
+
+  /// 仅当 Mail 正在运行且存在异常（如 `-1743` 未授权或探活失败等待恢复）时运行 15s 恢复探活；
+  /// 正常态（已由 `pollTask` 覆盖）与未运行态（已由 `NSWorkspace` 启停通知覆盖）停掉探活子进程，消除永久 fork 风暴。
+  private func syncRecoveryProbeLoop() {
+    let needsRecoveryProbe = isPollingLoopActive && realtimeEnabled && isMailAppRunning && mailIssue != nil
+    guard needsRecoveryProbe else {
+      probeTaskBox.cancel()
+      return
+    }
+    guard !probeTaskBox.hasActiveTask else { return }
 
     let probeInterval = activeProbeIntervalNanoseconds
     let probeTask = Task { @MainActor [weak self] in
@@ -399,13 +422,20 @@ final class MailStore {
         } catch {
           break
         }
-        guard !Task.isCancelled, self.isPollingLoopActive, self.realtimeEnabled else { break }
-        let hadIssueBefore = (self.mailIssue != nil)
+        guard !Task.isCancelled,
+              self.isPollingLoopActive,
+              self.realtimeEnabled,
+              self.isMailAppRunning,
+              self.mailIssue != nil else {
+          break
+        }
         await self.probeMailNow()
-        if hadIssueBefore && self.mailIssue == nil && self.realtimeEnabled {
+        if self.mailIssue == nil && self.realtimeEnabled {
           await self.pollOnce()
+          break
         }
       }
+      self.probeTaskBox.cancel()
     }
     probeTaskBox.replace(with: probeTask)
   }
@@ -417,7 +447,7 @@ final class MailStore {
     defer {
       isPollingInFlight = false
       if !pollCompletionWaiters.isEmpty {
-        let waiters = pollCompletionWaiters
+        let waiters = Array(pollCompletionWaiters.values)
         pollCompletionWaiters.removeAll()
         for waiter in waiters {
           waiter.resume()
@@ -505,8 +535,21 @@ final class MailStore {
     defer { isScanning = false }
 
     if isPollingInFlight {
-      await withCheckedContinuation { continuation in
-        pollCompletionWaiters.append(continuation)
+      let waiterID = UUID()
+      await withTaskCancellationHandler {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+          if Task.isCancelled || !self.isPollingInFlight {
+            continuation.resume()
+          } else {
+            self.pollCompletionWaiters[waiterID] = continuation
+          }
+        }
+      } onCancel: {
+        Task { @MainActor [weak self] in
+          if let cont = self?.pollCompletionWaiters.removeValue(forKey: waiterID) {
+            cont.resume()
+          }
+        }
       }
       if Task.isCancelled {
         scanStatusText = "已取消邮件读取"
@@ -625,11 +668,13 @@ final class MailStore {
 
   // MARK: - Strict 3-State Reconciliation & Actions
 
-  /// 与 `RemindersStore` 对账，彻底消除「暂不处理 + 已写入提醒」或「删除提醒后仍卡在已添加」的状态分裂：
+  /// 与 `RemindersStore` 双向 $O(1)$ 对账，彻底消除「暂不处理 + 已写入提醒」、「删除提醒后仍卡在已添加」以及「撤销删除后提醒重建却不恢复已添加」的状态分裂：
+  /// - 仅在 `hasFullLoadSucceeded` 或提醒已在会话内显式删除时裁剪不存在的 ID（避免仅拉取未完成徽章时误删已完成提醒关联）；
+  /// - 若存在带 `message://%3CMessage-ID%3E` 的存活提醒（如删除后点击 Toast「撤销」生成了新 `id`/`externalId`），自动反向认领并恢复 `.added`；
   /// - 不变量 1：只要任意 `todo.addedReminderID` 非空，状态唯一合法值必为 `.added` 且 `dismissedFromNotch = true`；
-  /// - 不变量 2：当无任何有效 `addedReminderID` 且当前为 `.added`（如提醒在待办页被删除或撤销），自动退回 `.deferred`（暂不处理）。
+  /// - 不变量 2：当无任何有效 `addedReminderID` 且当前为 `.added`，自动退回 `.deferred`（暂不处理）。
   func reconcileWithReminders(_ remindersStore: RemindersStore) {
-    let canPruneDeadIDs = remindersStore.hasLoadedRemindersAtLeastOnce
+    let hasFullLoad = remindersStore.hasFullLoadSucceeded
     var updatedList = records
     var changedRecords: [MailRecord] = []
 
@@ -637,12 +682,43 @@ final class MailStore {
       var rec = updatedList[idx]
       let original = rec
 
-      if canPruneDeadIDs {
-        for tIdx in rec.todos.indices {
-          if let rid = Self.nonEmptyOrNil(rec.todos[tIdx].addedReminderID),
-             remindersStore.liveReminder(matchingIDOrExternalID: rid) == nil
-          {
-            rec.todos[tIdx].addedReminderID = nil
+      for tIdx in rec.todos.indices {
+        if let rid = Self.nonEmptyOrNil(rec.todos[tIdx].addedReminderID),
+           remindersStore.liveReminder(matchingIDOrExternalID: rid) == nil,
+           (hasFullLoad || remindersStore.wasExplicitlyDeleted(rid))
+        {
+          rec.todos[tIdx].addedReminderID = nil
+        }
+      }
+
+      let normMsgID = MailURLBuilder.normalizeMessageID(rec.messageID)
+      if !normMsgID.isEmpty,
+         let matchedReminder = remindersStore.liveMailReminder(forMessageID: normMsgID) {
+        let matchedExt = Self.nonEmptyOrNil(matchedReminder.externalId)
+        let alreadyLinked = rec.todos.contains { todo in
+          guard let rid = Self.nonEmptyOrNil(todo.addedReminderID) else { return false }
+          return rid == matchedReminder.id || (matchedExt != nil && rid == matchedExt)
+        }
+        if !alreadyLinked {
+          let storedReminderID = matchedExt ?? matchedReminder.id
+          if let unlinkedIdx = rec.todos.firstIndex(where: { Self.nonEmptyOrNil($0.addedReminderID) == nil }) {
+            rec.todos[unlinkedIdx].addedReminderID = storedReminderID
+            rec.todos[unlinkedIdx].targetCalendarID = matchedReminder.calendarId
+          } else {
+            let fallbackTitle = matchedReminder.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              ? (rec.subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "处理邮件待办事项" : rec.subject)
+              : matchedReminder.title
+            rec.todos.append(
+              MailExtractedTodo(
+                title: fallbackTitle,
+                detail: rec.summary,
+                dueDateISO: nil,
+                dueTimeHHMM: nil,
+                priority: matchedReminder.priority.mailPriorityString,
+                targetCalendarID: matchedReminder.calendarId,
+                addedReminderID: storedReminderID
+              )
+            )
           }
         }
       }
@@ -658,7 +734,7 @@ final class MailStore {
     guard !changedRecords.isEmpty else { return }
     do {
       try persistence.upsertBatch(changedRecords)
-      records = updatedList
+      replaceRecords(updatedList)
     } catch {
       reportError("同步邮件三态一致性失败：\(error.localizedDescription)", notifyFailure: false)
     }
@@ -800,11 +876,10 @@ final class MailStore {
     var record = records[idx]
     let original = record
     record.dismissedFromNotch = true
-    if Self.hasAnyLinkedReminder(record) {
-      record.lifecycleState = .added
-    } else {
+    if !Self.hasAnyLinkedReminder(record) {
       record.lifecycleState = .deferred
     }
+    Self.enforceLocalRecordInvariant(&record)
     guard record != original else { return }
     persistSingleRecordUpdate(record)
   }
@@ -815,8 +890,7 @@ final class MailStore {
     let original = record
     // 严格三态不变量：已关联待办事项的邮件禁止直接设为已忽略，须先撤销待办
     if Self.hasAnyLinkedReminder(record) {
-      record.lifecycleState = .added
-      record.dismissedFromNotch = true
+      Self.enforceLocalRecordInvariant(&record)
       if record != original {
         persistSingleRecordUpdate(record)
       }
@@ -829,17 +903,7 @@ final class MailStore {
   }
 
   func restoreMail(_ mailID: String) {
-    guard let idx = records.firstIndex(where: { $0.id == mailID }) else { return }
-    var record = records[idx]
-    let original = record
-    record.dismissedFromNotch = true
-    if Self.hasAnyLinkedReminder(record) {
-      record.lifecycleState = .added
-    } else {
-      record.lifecycleState = .deferred
-    }
-    guard record != original else { return }
-    persistSingleRecordUpdate(record)
+    deferMail(mailID)
   }
 
   func updateTodo(mailID: String, todo: MailExtractedTodo) {
@@ -875,7 +939,7 @@ final class MailStore {
     mailOpener?(url)
   }
 
-  // MARK: - Invariant & Internal Helpers
+  // MARK: - Invariant & Single-Pass Derived State Helpers
 
   static func hasAnyLinkedReminder(_ record: MailRecord) -> Bool {
     record.todos.contains { nonEmptyOrNil($0.addedReminderID) != nil }
@@ -893,11 +957,61 @@ final class MailStore {
     }
   }
 
+  private func registerKnownKeys(for record: MailRecord) {
+    knownMailKeys.insert(record.id)
+    let raw = record.messageID.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !raw.isEmpty {
+      knownMailKeys.insert(raw)
+    }
+    let norm = MailURLBuilder.normalizeMessageID(record.messageID)
+    if !norm.isEmpty {
+      knownMailKeys.insert(norm)
+      knownMailKeys.insert("<\(norm)>")
+      knownMailKeys.insert("\(record.accountName)|\(norm)")
+    }
+  }
+
+  private func replaceRecords(_ updated: [MailRecord]) {
+    let listChanged = records != updated
+    if listChanged {
+      records = updated
+      recordsRevision &+= 1
+    }
+
+    var nextNotch: [MailRecord] = []
+    var nextDeferred: [MailRecord] = []
+    var nextAdded: [MailRecord] = []
+    var nextIgnored: [MailRecord] = []
+    nextDeferred.reserveCapacity(updated.count)
+
+    for rec in updated {
+      registerKnownKeys(for: rec)
+      switch rec.lifecycleState {
+      case .deferred:
+        nextDeferred.append(rec)
+        if !rec.dismissedFromNotch {
+          nextNotch.append(rec)
+        }
+      case .added:
+        nextAdded.append(rec)
+      case .ignored:
+        nextIgnored.append(rec)
+      }
+    }
+
+    if notchMails != nextNotch { notchMails = nextNotch }
+    if deferredMails != nextDeferred { deferredMails = nextDeferred }
+    if addedMails != nextAdded { addedMails = nextAdded }
+    if ignoredMails != nextIgnored { ignoredMails = nextIgnored }
+  }
+
   private func persistSingleRecordUpdate(_ record: MailRecord) {
     do {
       try persistence.upsert(record)
       if let idx = records.firstIndex(where: { $0.id == record.id }) {
-        records[idx] = record
+        var updated = records
+        updated[idx] = record
+        replaceRecords(updated)
       } else {
         var updated = records
         updated.append(record)
@@ -915,7 +1029,7 @@ final class MailStore {
       }
       return lhs.id < rhs.id
     }
-    records = sorted
+    replaceRecords(sorted)
     mergeAccountsFromRecords()
 
     if let preferSelectID, sorted.contains(where: { $0.id == preferSelectID }) {
@@ -925,20 +1039,26 @@ final class MailStore {
     }
   }
 
-  private func filterRecordsNotYetPresent(_ incoming: [MailRecord]) -> [MailRecord] {
-    var existingKeys = (try? persistence.processedMessageIDs()) ?? []
-    for rec in records {
-      let norm = MailURLBuilder.normalizeMessageID(rec.messageID)
-      existingKeys.insert(norm)
-      existingKeys.insert(rec.id)
-      existingKeys.insert("\(rec.accountName)|\(norm)")
+  private func isAlreadyKnown(messageID: String, accountName: String, recordID: String? = nil) -> Bool {
+    if let recordID, knownMailKeys.contains(recordID) {
+      return true
     }
+    let norm = MailURLBuilder.normalizeMessageID(messageID)
+    guard !norm.isEmpty else { return true }
+    if knownMailKeys.contains(norm) {
+      return true
+    }
+    return knownMailKeys.contains("\(accountName)|\(norm)")
+  }
+
+  private func filterRecordsNotYetPresent(_ incoming: [MailRecord]) -> [MailRecord] {
+    var seenInBatch = Set<String>()
     return incoming.filter { item in
+      guard !isAlreadyKnown(messageID: item.messageID, accountName: item.accountName, recordID: item.id) else {
+        return false
+      }
       let norm = MailURLBuilder.normalizeMessageID(item.messageID)
-      let composite = "\(item.accountName)|\(norm)"
-      return !existingKeys.contains(item.id)
-        && !existingKeys.contains(norm)
-        && !existingKeys.contains(composite)
+      return seenInBatch.insert("\(item.accountName)|\(norm)").inserted
     }
   }
 
@@ -952,14 +1072,6 @@ final class MailStore {
   }
 
   private func filterUnprocessedHeaders(_ headers: [MailHeaderItem]) -> [MailHeaderItem] {
-    var processed = (try? persistence.processedMessageIDs()) ?? []
-    for rec in records {
-      let norm = MailURLBuilder.normalizeMessageID(rec.messageID)
-      processed.insert(norm)
-      processed.insert(rec.id)
-      processed.insert("\(rec.accountName)|\(norm)")
-    }
-
     var seenInBatch = Set<String>()
     var pending: [MailHeaderItem] = []
 
@@ -969,27 +1081,14 @@ final class MailStore {
       }
       let normID = MailURLBuilder.normalizeMessageID(header.messageID)
       guard !normID.isEmpty else { continue }
-      let compositeKey = "\(header.accountName)|\(normID)"
-      if processed.contains(normID) || processed.contains(compositeKey) {
+      if isAlreadyKnown(messageID: normID, accountName: header.accountName) {
         continue
       }
+      let compositeKey = "\(header.accountName)|\(normID)"
       guard seenInBatch.insert(compositeKey).inserted else { continue }
       pending.append(header)
     }
     return pending
-  }
-
-  private func makeAnalyzerClient(
-    config: (key: String, baseURL: String, model: CatalogModel, reasoning: String)
-  ) -> MailAnalyzerClient {
-    let promptTrimmed = customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    return MailAnalyzerClient(
-      key: config.key,
-      baseURL: config.baseURL,
-      systemPrompt: promptTrimmed.isEmpty ? nil : promptTrimmed,
-      session: urlSession,
-      trace: trace
-    )
   }
 
   private func analyzeHeadersBounded(
@@ -999,6 +1098,12 @@ final class MailStore {
     onStepProgress: ((Int) -> Void)?
   ) async -> (records: [MailRecord], errors: [String]) {
     let concurrency = max(1, min(maxAnalyzeConcurrency, headers.count))
+    let promptTrimmed = customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectivePrompt: String? = promptTrimmed.isEmpty ? nil : promptTrimmed
+    let sourceRef = source
+    let sessionRef = urlSession
+    let sendableTrace = makeSendableTrace()
+
     var nextIndex = 0
     var completedCount = 0
     var indexedRecords: [(Int, MailRecord)] = []
@@ -1009,8 +1114,19 @@ final class MailStore {
         let idx = nextIndex
         let header = headers[idx]
         nextIndex += 1
-        group.addTask { @MainActor in
-          let result = await self.analyzeSingleHeader(header, config: config, isRealtime: isRealtime)
+        group.addTask {
+          let result = await Self.analyzeSingleHeaderOffMain(
+            header,
+            source: sourceRef,
+            key: config.key,
+            baseURL: config.baseURL,
+            model: config.model,
+            reasoning: config.reasoning,
+            systemPrompt: effectivePrompt,
+            session: sessionRef,
+            trace: sendableTrace,
+            isRealtime: isRealtime
+          )
           return (idx, result)
         }
       }
@@ -1031,8 +1147,19 @@ final class MailStore {
           let nextIdx = nextIndex
           let header = headers[nextIdx]
           nextIndex += 1
-          group.addTask { @MainActor in
-            let nextResult = await self.analyzeSingleHeader(header, config: config, isRealtime: isRealtime)
+          group.addTask {
+            let nextResult = await Self.analyzeSingleHeaderOffMain(
+              header,
+              source: sourceRef,
+              key: config.key,
+              baseURL: config.baseURL,
+              model: config.model,
+              reasoning: config.reasoning,
+              systemPrompt: effectivePrompt,
+              session: sessionRef,
+              trace: sendableTrace,
+              isRealtime: isRealtime
+            )
             return (nextIdx, nextResult)
           }
         }
@@ -1045,9 +1172,28 @@ final class MailStore {
     return (orderedRecords, errors)
   }
 
-  private func analyzeSingleHeader(
+  private func makeSendableTrace() -> (@Sendable (DiagnosticRecord) -> Void)? {
+    guard trace != nil else { return nil }
+    let callback: @Sendable (DiagnosticRecord) -> Void = { [weak self] record in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.trace?(record)
+      }
+    }
+    return callback
+  }
+
+  /// 在后台并发任务中执行正文读取、正则清洗与 OpenAI Responses 请求，彻底释放 `@MainActor` 主线程。
+  nonisolated private static func analyzeSingleHeaderOffMain(
     _ header: MailHeaderItem,
-    config: (key: String, baseURL: String, model: CatalogModel, reasoning: String),
+    source: MailSourceProtocol,
+    key: String,
+    baseURL: String,
+    model: CatalogModel,
+    reasoning: String,
+    systemPrompt: String?,
+    session: URLSession,
+    trace: (@Sendable (DiagnosticRecord) -> Void)?,
     isRealtime: Bool
   ) async -> Result<MailRecord, Error> {
     do {
@@ -1067,12 +1213,19 @@ final class MailStore {
         receivedAt: header.receivedAt,
         content: cleanedBody
       )
-      let client = makeAnalyzerClient(config: config)
+      let client = MailAnalyzerClient(
+        key: key,
+        baseURL: baseURL,
+        systemPrompt: systemPrompt,
+        session: session,
+        trace: trace
+      )
       let output = try await client.analyze(
         mail: rawMessage,
-        model: config.model,
-        reasoning: config.reasoning,
-        now: Date()
+        model: model,
+        reasoning: reasoning,
+        now: Date(),
+        alreadyCleaned: true
       )
       let summaryText = output.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         ? header.subject

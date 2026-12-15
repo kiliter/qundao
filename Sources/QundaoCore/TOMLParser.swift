@@ -4,10 +4,15 @@ enum TOMLValue {
   case string(String), int(Int), double(Double), bool(Bool), array([String])
   var string: String? { if case .string(let v) = self { return v }; return nil }
   var int: Int? { switch self { case .int(let v): return v; default: return nil } }
-  var double: Double? { switch self { case .double(let v): return v; case .int(let v): return Double(v); default: return nil } }
+  var double: Double? {
+    switch self {
+    case .double(let v): return v
+    case .int(let v): return Double(v)
+    default: return nil
+    }
+  }
   var bool: Bool? { if case .bool(let v) = self { return v }; return nil }
   var strings: [String]? { if case .array(let v) = self { return v }; return nil }
-
 }
 
 /// 按字符扫描，避免把多行提示词中的 #、表名或换行误认为配置结构。
@@ -20,38 +25,62 @@ struct TOMLParser {
     // TOML 多行字符串允许 LF 和 CRLF，并将后者规范化为 LF；裸 CR 仍按非法字符拒绝。
     input = Array(text.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars)
   }
+
   private var current: Unicode.Scalar? { offset < input.count ? input[offset] : nil }
+
   private mutating func advance() {
     if current == "\n" { line += 1 }
     offset += 1
   }
+
   private func failure(_ reason: String) -> AppFailure {
     .message("config.toml 第 \(line) 行\(reason)")
   }
+
   private mutating func horizontalSpace() {
     while current == " " || current == "\t" { advance() }
   }
+
   private mutating func comment() {
-    if current == "#" { while let ch = current, ch != "\n" { advance() } }
+    if current == "#" {
+      while let ch = current, ch != "\n" { advance() }
+    }
   }
+
   private mutating func whitespaceAndComments() {
     while true {
-      horizontalSpace(); comment()
+      horizontalSpace()
+      comment()
       guard current == "\n" else { return }
       advance()
     }
   }
+
   private mutating func endOfLine() throws {
-    horizontalSpace(); comment()
+    horizontalSpace()
+    comment()
     guard current == nil || current == "\n" else { throw failure("的值后存在多余内容") }
     if current == "\n" { advance() }
   }
+
   private func string(from start: Int) -> String {
     String(String.UnicodeScalarView(input[start..<offset]))
   }
 
+  private static func isValidBareKeySegment(_ part: String) -> Bool {
+    !part.isEmpty && part.unicodeScalars.allSatisfy {
+      (48...57).contains($0.value)
+        || (65...90).contains($0.value)
+        || (97...122).contains($0.value)
+        || $0 == "_"
+        || $0 == "-"
+    }
+  }
+
   mutating func parse() throws -> [String: TOMLValue] {
-    var table = "", values: [String: TOMLValue] = [:]
+    var table = ""
+    var seenTables: Set<String> = []
+    var values: [String: TOMLValue] = [:]
     while true {
       whitespaceAndComments()
       guard current != nil else { return values }
@@ -60,21 +89,32 @@ struct TOMLParser {
         let start = offset
         while let ch = current, ch != "]", ch != "\n", ch != "\r" { advance() }
         guard current == "]" else { throw failure("表名格式错误") }
-        table = string(from: start).trimmingCharacters(in: .whitespaces)
-        guard !table.isEmpty, !table.contains("[") else { throw failure("表名格式错误") }
-        advance(); try endOfLine(); continue
+        let tableParts = string(from: start)
+          .components(separatedBy: ".")
+          .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard !tableParts.isEmpty, tableParts.allSatisfy(Self.isValidBareKeySegment) else {
+          throw failure("表名格式错误")
+        }
+        table = tableParts.joined(separator: ".")
+        guard seenTables.insert(table).inserted else {
+          throw failure("重复定义表 [\(table)]")
+        }
+        advance()
+        try endOfLine()
+        continue
       }
       let start = offset
       while let ch = current, ch != "=", ch != "\n", ch != "\r" { advance() }
       guard current == "=" else { throw failure("缺少 =") }
-      let keyParts = string(from: start).components(separatedBy: ".").map { $0.trimmingCharacters(in: .whitespaces) }
-      guard keyParts.allSatisfy({ part in
-        !part.isEmpty && part.unicodeScalars.allSatisfy {
-          (48...57).contains($0.value) || (65...90).contains($0.value) || (97...122).contains($0.value) || $0 == "_" || $0 == "-"
-        }
-      }) else { throw failure("配置项名称格式错误") }
+      let keyParts = string(from: start)
+        .components(separatedBy: ".")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+      guard !keyParts.isEmpty, keyParts.allSatisfy(Self.isValidBareKeySegment) else {
+        throw failure("配置项名称格式错误")
+      }
       let key = keyParts.joined(separator: ".")
-      advance(); horizontalSpace()
+      advance()
+      horizontalSpace()
       let value = try readValue()
       let fullKey = table.isEmpty ? key : "\(table).\(key)"
       guard values[fullKey] == nil else { throw failure("存在重复配置项 \(fullKey)") }
@@ -90,11 +130,17 @@ struct TOMLParser {
       var items: [String] = []
       while true {
         whitespaceAndComments()
-        if current == "]" { advance(); return .array(items) }
+        if current == "]" {
+          advance()
+          return .array(items)
+        }
         guard current == "\"" || current == "'" else { throw failure("字符串数组格式错误") }
         items.append(try readString())
         whitespaceAndComments()
-        if current == "]" { advance(); return .array(items) }
+        if current == "]" {
+          advance()
+          return .array(items)
+        }
         guard current == "," else { throw failure("字符串数组缺少逗号或结束括号") }
         advance()
       }
@@ -105,7 +151,7 @@ struct TOMLParser {
     if raw == "true" { return .bool(true) }
     if raw == "false" { return .bool(false) }
     if let value = Int(raw) { return .int(value) }
-    if let value = Double(raw) { return .double(value) }
+    if let value = Double(raw), value.isFinite { return .double(value) }
     throw failure("的值无法识别")
   }
 
@@ -118,9 +164,15 @@ struct TOMLParser {
     var result = ""
     while let ch = current {
       if ch == quote {
-        if !multiline { advance(); return result }
+        if !multiline {
+          advance()
+          return result
+        }
         var count = 0
-        while current == quote { count += 1; advance() }
+        while current == quote {
+          count += 1
+          advance()
+        }
         guard count <= 5 else { throw failure("多行字符串的连续引号过多") }
         if count >= 3 {
           for _ in 0..<(count - 3) { result.unicodeScalars.append(quote) }
@@ -151,20 +203,34 @@ struct TOMLParser {
         case "u", "U":
           var hex = ""
           for _ in 0..<(escaped == "u" ? 4 : 8) {
-            guard let digit = current, (48...57).contains(digit.value) || (65...70).contains(digit.value) || (97...102).contains(digit.value) else {
+            guard let digit = current,
+                  (48...57).contains(digit.value)
+                    || (65...70).contains(digit.value)
+                    || (97...102).contains(digit.value) else {
               throw failure("Unicode 转义格式错误")
             }
-            hex.unicodeScalars.append(digit); advance()
+            hex.unicodeScalars.append(digit)
+            advance()
           }
-          guard let value = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(value) else { throw failure("Unicode 转义不是合法字符") }
+          guard let value = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(value) else {
+            throw failure("Unicode 转义不是合法字符")
+          }
           result.unicodeScalars.append(scalar)
-        default: throw failure("包含无效字符串转义")
+        default:
+          throw failure("包含无效字符串转义")
         }
         continue
       }
-      if ch == "\n" && multiline { result.append("\n"); advance(); continue }
-      guard ch == "\t" || (ch.value >= 0x20 && ch.value != 0x7F) else { throw failure("字符串包含非法换行或控制字符") }
-      result.unicodeScalars.append(ch); advance()
+      if ch == "\n" && multiline {
+        result.append("\n")
+        advance()
+        continue
+      }
+      guard ch == "\t" || (ch.value >= 0x20 && ch.value != 0x7F) else {
+        throw failure("字符串包含非法换行或控制字符")
+      }
+      result.unicodeScalars.append(ch)
+      advance()
     }
     throw failure("字符串未闭合")
   }

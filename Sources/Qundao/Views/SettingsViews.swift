@@ -1,87 +1,88 @@
 import QundaoCore
 import SwiftUI
 
+extension AppStore {
+  /// 统一生成与 `store.update` 关联的偏好设置双向绑定，消除各设置页重复样板。
+  func preferenceBinding<Value>(_ keyPath: WritableKeyPath<Preferences, Value>) -> Binding<Value> {
+    Binding(
+      get: { self.preferences[keyPath: keyPath] },
+      set: { newValue in self.update { $0[keyPath: keyPath] = newValue } }
+    )
+  }
+}
+
 struct RulesPage: View {
   @Environment(AppStore.self) var store
-  @State private var name = ""
-  @State private var keyword = ""
+
   var body: some View {
     P5SettingsColumns {
-      P5PaperCard {
-        P5SectionTitle("我的称呼")
-        Text("姓名、群昵称、同事常用称呼。文字 @ 和点名请求命中后立即提醒，并保留原文。").font(.caption).foregroundStyle(.secondary)
-        tags(store.preferences.names, keyPath: \.names)
-        HStack {
-          TextField("添加称呼", text: $name).textFieldStyle(P5TextFieldStyle()).onSubmit { addName() }
-          Button("添加") { addName() }
-        }
-      }
-      P5PaperCard {
-        P5SectionTitle("关注关键词与职责")
-        Text("例如：签字接口、版本上线、客户验收。相关语义先在本机筛选，最终由 AI 核对。").font(.caption).foregroundStyle(.secondary)
-        tags(store.preferences.keywords, keyPath: \.keywords)
-        HStack {
-          TextField("添加关键词", text: $keyword).textFieldStyle(P5TextFieldStyle()).onSubmit { addKeyword() }
-          Button("添加") { addKeyword() }
-        }
-      }
+      P5EditableTagCard(
+        title: "我的称呼",
+        description: "姓名、群昵称、同事常用称呼。文字 @ 和点名请求命中后立即提醒，并保留原文。",
+        placeholder: "添加称呼",
+        values: store.preferences.names,
+        onAdd: { value in store.update { $0.names.append(value) } },
+        onRemove: { value in store.update { $0.names.removeAll { $0 == value } } }
+      )
+      P5EditableTagCard(
+        title: "关注关键词与职责",
+        description: "例如：签字接口、版本上线、客户验收。相关语义先在本机筛选，最终由 AI 核对。",
+        placeholder: "添加关键词",
+        values: store.preferences.keywords,
+        onAdd: { value in store.update { $0.keywords.append(value) } },
+        onRemove: { value in store.update { $0.keywords.removeAll { $0 == value } } }
+      )
     }
     DecisionSettings()
     P5PaperCard {
-      Toggle("明确 @我、@所有人 或点名找我时立即提示", isOn: binding(\.immediateMentions))
-      Toggle("启用本地相关语义筛选", isOn: binding(\.semanticEnabled))
+      Toggle("明确 @我、@所有人 或点名找我时立即提示", isOn: store.preferenceBinding(\.immediateMentions))
+      Toggle("启用本地相关语义筛选", isOn: store.preferenceBinding(\.semanticEnabled))
       Text(
         store.semantic.available
-          ? "本机中文语义模型可用。相近含义只作为候选，不直接判定有人找你。" : "本机中文语义模型不可用；当前使用称呼和关键词筛选，周期摘要仍由 AI 判断相关性。"
-      ).font(.caption).foregroundStyle(.secondary)
-      Toggle("启用 AI 即时与周期摘要", isOn: binding(\.aiEnabled))
+          ? "本机中文语义模型可用。相近含义只作为候选，不直接判定有人找你。"
+          : "本机中文语义模型不可用；当前使用称呼和关键词筛选，周期摘要仍由 AI 判断相关性。"
+      )
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      Toggle("启用 AI 即时与周期摘要", isOn: store.preferenceBinding(\.aiEnabled))
     }
     P5PaperCard {
       P5SectionTitle("同群合并，避免重复摘要")
-      Stepper("同时摘要：\(store.preferences.concurrentSummaries) 个群", value: Binding(
-        get: { store.preferences.concurrentSummaries }, set: { value in store.update { $0.summaryConcurrency = value } }), in: 1...8)
-      Stepper("实时缓冲容量：\(store.preferences.bufferCapacity) 条", value: Binding(
-        get: { store.preferences.bufferCapacity }, set: { value in store.update { $0.realtimeCapacity = value } }), in: 1...500)
-      Stepper("最长等待：\(store.preferences.bufferInterval, specifier: "%.1f") 秒", value: Binding(
-        get: { store.preferences.bufferInterval }, set: { value in store.update { $0.realtimeFlushSeconds = value } }), in: 0.5...30, step: 0.5)
-      Text("实时消息达到容量或首条等待到期后批量判断，相关才触发。即时与周期共用任务池，同群串行、即时优先。每次读取该群完整未读，旧未读仍参与摘要；只有成功保存后才记录末条标记。失败保留任务并退避重试。").font(.callout)
+      Stepper(
+        "同时摘要：\(store.preferences.concurrentSummaries) 个群",
+        value: Binding(
+          get: { store.preferences.concurrentSummaries },
+          set: { value in store.update { $0.summaryConcurrency = value } }
+        ),
+        in: 1...8
+      )
+      Stepper(
+        "实时缓冲容量：\(store.preferences.bufferCapacity) 条",
+        value: Binding(
+          get: { store.preferences.bufferCapacity },
+          set: { value in store.update { $0.realtimeCapacity = value } }
+        ),
+        in: 1...500
+      )
+      Stepper(
+        "最长等待：\(store.preferences.bufferInterval, specifier: "%.1f") 秒",
+        value: Binding(
+          get: { store.preferences.bufferInterval },
+          set: { value in store.update { $0.realtimeFlushSeconds = value } }
+        ),
+        in: 0.5...30,
+        step: 0.5
+      )
+      Text("实时消息达到容量或首条等待到期后批量判断，相关才触发。即时与周期共用任务池，同群串行、即时优先。每次读取该群完整未读，旧未读仍参与摘要；只有成功保存后才记录末条标记。失败保留任务并退避重试。")
+        .font(.callout)
         .foregroundStyle(.secondary)
     }
   }
-  func tags(_ values: [String], keyPath: WritableKeyPath<Preferences, [String]>) -> some View {
-    TagFlowLayout(spacing: 8) {
-      ForEach(values, id: \.self) { value in
-        HStack(spacing: 7) {
-          Text(value).lineLimit(1).help(value)
-          Button {
-            store.update { $0[keyPath: keyPath].removeAll { $0 == value } }
-          } label: {
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-          }.buttonStyle(.plain).accessibilityLabel("移除 \(value)")
-        }.font(.callout).padding(.horizontal, 10).padding(.vertical, 7).background(
-          P5.mainPaper, in: P5Slant(slant: 0.03))
-      }
-    }
-  }
-  func binding(_ key: WritableKeyPath<Preferences, Bool>) -> Binding<Bool> {
-    Binding(
-      get: { store.preferences[keyPath: key] }, set: { v in store.update { $0[keyPath: key] = v } })
-  }
-  func addName() {
-    let v = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !v.isEmpty, !store.preferences.names.contains(v) else { return }
-    store.update { $0.names.append(v) }
-    name = ""
-  }
-  func addKeyword() {
-    let v = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !v.isEmpty, !store.preferences.keywords.contains(v) else { return }
-    store.update { $0.keywords.append(v) }
-    keyword = ""
-  }
 }
+
 struct AppearancePage: View {
   @Environment(AppStore.self) var store
+
   var body: some View {
     P5SettingsColumns {
       P5PaperCard {
@@ -93,9 +94,11 @@ struct AppearancePage: View {
         IslandSizeControls()
         Divider()
         P5SectionTitle("交互")
-        Toggle("鼠标悬停展开", isOn: binding(\.hover))
-        Toggle("相关提醒到达时短暂展开", isOn: binding(\.autoExpand))
-        Text("点击顶部状态固定面板，移开自动收起；外接屏使用顶部悬浮岛。").font(.caption).foregroundStyle(.secondary)
+        Toggle("鼠标悬停展开", isOn: store.preferenceBinding(\.hover))
+        Toggle("相关提醒到达时短暂展开", isOn: store.preferenceBinding(\.autoExpand))
+        Text("点击顶部状态固定面板，移开自动收起；外接屏使用顶部悬浮岛。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
         Button("预览刘海") { NotchController.shared?.expand(pin: true) }
       }
       P5PaperCard {
@@ -110,32 +113,47 @@ struct AppearancePage: View {
               } else {
                 store.update { $0.notifications = false }
               }
-            }))
-        Toggle("通知隐藏消息正文", isOn: binding(\.hideNotificationText))
+            }
+          )
+        )
+        Toggle("通知隐藏消息正文", isOn: store.preferenceBinding(\.hideNotificationText))
         HStack {
           Text("免打扰 1 小时")
           Spacer()
           Button(store.isQuiet ? "关闭免打扰" : "开启免打扰") { store.toggleQuiet() }
         }
-        Text("免打扰期间继续整理摘要，不弹出刘海和系统通知。").font(.caption).foregroundStyle(.secondary)
+        Text("免打扰期间继续整理摘要，不弹出刘海和系统通知。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
         Divider().padding(.vertical, 4)
         StartupSettings()
       }
-    }.toggleStyle(.switch).controlSize(.small)
-  }
-  func binding(_ key: WritableKeyPath<Preferences, Bool>) -> Binding<Bool> {
-    Binding(
-      get: { store.preferences[keyPath: key] }, set: { v in store.update { $0[keyPath: key] = v } })
+    }
+    .toggleStyle(.switch)
+    .controlSize(.small)
   }
 }
+
 struct ConnectionPage: View {
   @Environment(AppStore.self) var store
   @Environment(\.pageActive) private var pageActive
+
   @State private var alpha = ""
+  @State private var baselineAlpha = ""
+
   @State private var cpa = ""
   @State private var summaryBaseURL = SummaryConfiguration.defaultBaseURL
   @State private var summaryModel = SummaryConfiguration.defaultModel
   @State private var summaryReasoning = ""
+
+  @State private var baselineCPA = ""
+  @State private var baselineSummary = SummaryConfiguration(
+    baseURL: SummaryConfiguration.defaultBaseURL,
+    model: SummaryConfiguration.defaultModel,
+    reasoning: ""
+  )
+
+  @State private var loaded = false
   @State private var notice = ""
   @State private var noticeFailed = false
 
@@ -145,6 +163,17 @@ struct ConnectionPage: View {
       model: summaryModel.trimmingCharacters(in: .whitespacesAndNewlines),
       reasoning: summaryReasoning.trimmingCharacters(in: .whitespacesAndNewlines)
     )
+  }
+
+  private var isAlphaDirty: Bool {
+    alpha != baselineAlpha
+  }
+
+  private var isSummaryDirty: Bool {
+    cpa != baselineCPA
+      || summaryBaseURL != baselineSummary.baseURL
+      || summaryModel != baselineSummary.model
+      || summaryReasoning != baselineSummary.reasoning
   }
 
   private var matchedCatalogModel: CatalogModel? {
@@ -178,66 +207,68 @@ struct ConnectionPage: View {
             Button("保存并连接") {
               do {
                 try store.saveAlphaConnection(token: alpha)
+                alpha = store.alphaToken
+                baselineAlpha = alpha
                 Task { await store.connect() }
-              } catch { store.error = error.localizedDescription }
-            }.buttonStyle(P5ButtonStyle(kind: .primary)).disabled(store.busy || store.loadingCredentials)
+              } catch {
+                store.error = error.localizedDescription
+              }
+            }
+            .buttonStyle(P5ButtonStyle(kind: .primary))
+            .disabled(store.busy || store.loadingCredentials)
             Text(store.status).font(.caption).foregroundStyle(.secondary)
           }
           if let issue = store.upstreamHealth.alpha {
-            HStack(alignment: .top, spacing: 10) {
-              Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .padding(.top, 1)
-              VStack(alignment: .leading, spacing: 3) {
-                Text("\(issue.shortStatus) · \(issue.occurredAt.formatted(date: .omitted, time: .shortened))")
-                  .font(.caption.weight(.semibold))
-                if !issue.reason.isEmpty {
-                  Text(issue.reason).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-              }
-              Spacer(minLength: 8)
-              Button(store.upstreamHealth.probingAlpha ? "探测中…" : "立即探活") {
-                Task { await store.probeAlpha() }
-              }.disabled(store.upstreamHealth.probingAlpha || store.loadingCredentials)
-            }
-            .padding(10)
-            .background(Color.orange.opacity(0.08))
-            .overlay(Rectangle().stroke(Color.orange.opacity(0.4), lineWidth: 1))
+            P5UpstreamIssueCallout(
+              issue: issue,
+              probeTitle: store.upstreamHealth.probingAlpha ? "探测中…" : "立即探活",
+              isProbing: store.upstreamHealth.probingAlpha,
+              isProbeDisabled: store.loadingCredentials,
+              onProbe: { Task { await store.probeAlpha() } }
+            )
           }
           if !store.accounts.isEmpty {
             Picker(
               "微信账号",
               selection: Binding(
-                get: { store.preferences.accountID }, set: { store.selectAccount($0) })
-            ) { ForEach(store.accounts) { a in Text(a.name.isEmpty ? "微信账号" : a.name).tag(a.id) } }
+                get: { store.preferences.accountID },
+                set: { store.selectAccount($0) }
+              )
+            ) {
+              ForEach(store.accounts) { a in
+                Text(a.name.isEmpty ? "微信账号" : a.name).tag(a.id)
+              }
+            }
           }
         }
+
         P5PaperCard {
           HStack {
             P5SectionTitle("摘要模型 · OpenAI Responses")
             Spacer()
             Menu("填入预设") {
               Button("OpenAI 官方") {
-                applySummary(.openAI)
+                applySummaryDraft(.openAI)
                 notice = "已填入 OpenAI 官方预设，点击保存摘要配置后生效。"
                 noticeFailed = false
               }
             }.fixedSize()
           }
           Text("支持标准 OpenAI Responses API（POST /responses）及兼容代理。平时不对摘要模型做主动探活，仅在真实请求失败时于刘海提示异常。")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption)
+            .foregroundStyle(.secondary)
           LabeledContent("Base URL") {
-            TextField("https://api.openai.com/v1", text: $summaryBaseURL).textFieldStyle(P5TextFieldStyle())
+            TextField("https://api.openai.com/v1", text: $summaryBaseURL)
+              .textFieldStyle(P5TextFieldStyle())
           }
-          if let endpoint = try? summaryConfig.responsesEndpoint() {
-            Text("请求地址：POST \(endpoint.absoluteString)").font(.caption.monospaced())
-              .foregroundStyle(.secondary).textSelection(.enabled)
-          } else {
-            Text("请输入有效的 http(s) Base URL").font(.caption).foregroundStyle(.orange)
-          }
+          P5EndpointPreview(
+            endpoint: try? summaryConfig.responsesEndpoint(),
+            prefix: "请求地址：POST ",
+            invalidMessage: "请输入有效的 http(s) Base URL"
+          )
           LabeledContent("模型") {
-            TextField("例如 gpt-5.4、gpt-4.1、o4-mini", text: $summaryModel).textFieldStyle(P5TextFieldStyle())
+            TextField("例如 gpt-5.4、gpt-4.1、o4-mini", text: $summaryModel)
+              .textFieldStyle(P5TextFieldStyle())
           }
           if !store.models.isEmpty {
             HStack {
@@ -271,23 +302,32 @@ struct ConnectionPage: View {
             }
           }
           SecureField("API Key", text: $cpa).textFieldStyle(P5TextFieldStyle())
-          Text(cpa.isEmpty ? "尚未填写 API Key。" : "已载入 API Key（\(cpa.count) 字符，保存在 ~/.config/qundao/config.toml）。")
-            .font(.caption).foregroundStyle(.secondary)
+          Text(
+            cpa.isEmpty
+              ? "尚未填写 API Key。"
+              : "已载入 API Key（\(cpa.count) 字符，保存在 ~/.config/qundao/config.toml）。"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
           TagFlowLayout(spacing: 10) {
             Button("保存摘要配置") {
               if saveSummaryConfiguration() {
                 notice = "摘要配置已保存（未发送探活请求）。"
                 noticeFailed = false
               }
-            }.buttonStyle(P5ButtonStyle(kind: .primary)).disabled(store.loadingCredentials)
+            }
+            .buttonStyle(P5ButtonStyle(kind: .primary))
+            .disabled(store.loadingCredentials)
+
             Button("获取模型列表") {
               guard saveSummaryConfiguration() else { return }
-              let previousError = store.error
+              store.error = nil
               notice = "正在获取模型列表…"
               noticeFailed = false
               Task {
                 await store.loadCatalog()
-                if let err = store.error, !err.isEmpty, err != previousError {
+                if let err = store.error, !err.isEmpty {
                   notice = err
                   noticeFailed = true
                 } else if !store.models.isEmpty {
@@ -295,61 +335,110 @@ struct ConnectionPage: View {
                     summaryModel = store.preferences.model
                   }
                   summaryReasoning = store.preferences.reasoning
+                  baselineSummary = store.preferences.summaryConfiguration
                   notice = "已获取 \(store.models.count) 个模型，可按需选择或继续手填。"
                   noticeFailed = false
                 } else {
-                  notice = ""
+                  notice = "模型列表返回为空，可直接手填模型名称。"
+                  noticeFailed = false
                 }
               }
-            }.disabled(store.busy || store.loadingCredentials)
-          }
-          if !notice.isEmpty {
-            Text(notice).font(.caption).foregroundStyle(noticeFailed ? Color.red : Color.secondary)
-              .textSelection(.enabled)
-          }
-          if let issue = store.upstreamHealth.summary {
-            HStack(alignment: .top, spacing: 8) {
-              Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .padding(.top, 1)
-              Text(summaryIssueText(issue))
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(10)
-            .background(Color.orange.opacity(0.08))
-            .overlay(Rectangle().stroke(Color.orange.opacity(0.4), lineWidth: 1))
+            .disabled(store.busy || store.loadingCredentials)
+
+            if isSummaryDirty {
+              Button("放弃修改") {
+                reloadSummaryFromStore()
+                notice = "已恢复当前保存的摘要模型配置。"
+                noticeFailed = false
+              }
+              .disabled(store.loadingCredentials)
+            }
+          }
+
+          P5StatusNotice(text: notice, isError: noticeFailed)
+
+          if let issue = store.upstreamHealth.summary {
+            P5UpstreamIssueCallout(
+              issue: issue,
+              recoveryHint: "下次摘要成功或重新保存后自动清除。"
+            )
           }
         }
       }
       JevConnectionCard()
       ModelPromptSettings()
-      Text("密钥保存在 ~/.config/qundao/config.toml（仅本人可读，权限 600；配置文件中的 [cpa] 段保留向下兼容），也可直接编辑该文件，保存后自动生效。开始监听后，仅白名单群的未读消息会在周期摘要时发送至摘要模型（OpenAI Responses）；即时命中后也发送该群当时的完整未读。私聊和白名单外群聊在入口丢弃。诊断日志会保存白名单群入参和出参中的聊天正文，令牌和模型密钥会隐藏。").font(
-        .caption
-      ).foregroundStyle(.secondary)
-    }.onAppear {
-      syncFromStore()
-    }.onChange(of: pageActive) { _, active in
-      // 页面保留后不会再次 onAppear；重新显示时从当前配置刷新。
-      if active { syncFromStore() }
-    }.onChange(of: store.preferencesRevision) { _, _ in
-      if pageActive { syncFromStore() }
-    }.onChange(of: store.loadingCredentials) { _, loading in
-      if !loading {
-        if alpha.isEmpty { alpha = store.alphaToken }
-        if cpa.isEmpty { cpa = store.cpaKey }
-        applySummary(store.preferences.summaryConfiguration)
+      Text("密钥保存在 ~/.config/qundao/config.toml（仅本人可读，权限 600；配置文件中的 [cpa] 段保留向下兼容），也可直接编辑该文件，保存后自动生效。开始监听后，仅白名单群的未读消息会在周期摘要时发送至摘要模型（OpenAI Responses）；即时命中后也发送该群当时的完整未读。私聊和白名单外群聊在入口丢弃。诊断日志会保存白名单群入参和出参中的聊天正文，令牌和模型密钥会隐藏。")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+    .onAppear {
+      if !loaded {
+        reloadAllFromStore()
+      } else {
+        synchronizeWithStore()
+      }
+    }
+    .onChange(of: pageActive) { _, active in
+      // 页面保留后不会再次 onAppear；重新显示时仅同步未脏的表单字段，保留用户未保存编辑。
+      if active { synchronizeWithStore() }
+    }
+    .onChange(of: store.preferencesRevision) { _, _ in
+      if pageActive { synchronizeWithStore() }
+    }
+    .onChange(of: store.credentialsRevision) { _, _ in
+      if pageActive { synchronizeWithStore() }
+    }
+    .onChange(of: store.loadingCredentials) { _, loading in
+      if !loading { synchronizeWithStore() }
+    }
+  }
+
+  private func reloadAllFromStore() {
+    reloadAlphaFromStore()
+    reloadSummaryFromStore()
+    loaded = true
+  }
+
+  private func reloadAlphaFromStore() {
+    alpha = store.alphaToken
+    baselineAlpha = alpha
+  }
+
+  private func reloadSummaryFromStore() {
+    let latestConfig = store.preferences.summaryConfiguration
+    cpa = store.cpaKey
+    applySummaryDraft(latestConfig)
+    baselineCPA = cpa
+    baselineSummary = latestConfig
+  }
+
+  /// 仅当底层 Alpha 或摘要模型相关配置真正变更时同步；用户正在编辑的未保存草稿绝不被无关偏好变化冲掉。
+  private func synchronizeWithStore() {
+    guard loaded else {
+      reloadAllFromStore()
+      return
+    }
+    let latestAlpha = store.alphaToken
+    if latestAlpha != baselineAlpha {
+      if !isAlphaDirty || alpha.isEmpty {
+        reloadAlphaFromStore()
+      }
+    }
+
+    let latestCPA = store.cpaKey
+    let latestSummary = store.preferences.summaryConfiguration
+    if latestCPA != baselineCPA || latestSummary != baselineSummary {
+      if !isSummaryDirty {
+        reloadSummaryFromStore()
+      } else {
+        notice = "外部已保存的配置发生变化，当前未保存草稿已保留。可点击「放弃修改」载入最新配置，或直接保存当前草稿。"
+        noticeFailed = false
       }
     }
   }
 
-  private func syncFromStore() {
-    alpha = store.alphaToken
-    cpa = store.cpaKey
-    applySummary(store.preferences.summaryConfiguration)
-  }
-
-  private func applySummary(_ config: SummaryConfiguration) {
+  private func applySummaryDraft(_ config: SummaryConfiguration) {
     summaryBaseURL = config.baseURL
     summaryModel = config.model
     summaryReasoning = config.reasoning
@@ -358,7 +447,9 @@ struct ConnectionPage: View {
   @discardableResult
   private func saveSummaryConfiguration() -> Bool {
     do {
-      try store.saveSummaryConnection(summaryConfig, key: cpa.trimmingCharacters(in: .whitespacesAndNewlines))
+      let trimmedKey = cpa.trimmingCharacters(in: .whitespacesAndNewlines)
+      try store.saveSummaryConnection(summaryConfig, key: trimmedKey)
+      reloadSummaryFromStore()
       return true
     } catch {
       notice = error.localizedDescription
@@ -367,14 +458,7 @@ struct ConnectionPage: View {
     }
   }
 
-  private func summaryIssueText(_ issue: UpstreamIssue) -> String {
-    let time = issue.occurredAt.formatted(date: .omitted, time: .shortened)
-    let reason = issue.reason.trimmingCharacters(in: .whitespacesAndNewlines)
-    let detail = reason.isEmpty ? issue.shortStatus : "\(issue.shortStatus)（\(reason)）"
-    return "最近一次真实请求异常（\(time)）：\(detail)。下次摘要成功或重新保存后自动清除。"
-  }
-
-  func modelMetric(_ label: String, value: Int?) -> some View {
+  private func modelMetric(_ label: String, value: Int?) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       Text(label).font(.caption).foregroundStyle(.secondary)
       Text(value.map { $0.formatted() } ?? "目录未提供").font(.headline.monospacedDigit())

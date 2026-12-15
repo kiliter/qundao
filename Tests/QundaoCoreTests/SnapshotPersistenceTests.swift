@@ -231,16 +231,36 @@ final class SnapshotPersistenceTests: XCTestCase {
     let disk = SnapshotPersistence(directory: directory)
     var state = AppSnapshot(); state.digests = [digest("一")]
     try disk.save(state)
-    // 另一个连接持有写锁，模拟落盘失败。
-    var blocker: OpaquePointer?
-    sqlite3_open(directory.appendingPathComponent(SnapshotPersistence.databaseName).path, &blocker)
-    sqlite3_busy_timeout(blocker, 0)
-    XCTAssertEqual(sqlite3_exec(blocker, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
+    // 通过临时 SQLite 触发器模拟跨表写入中途失败：立即触发事务回滚（避免苦等 3000ms busy_timeout），验证绝无部分提交。
+    var triggerConn: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(directory.appendingPathComponent(SnapshotPersistence.databaseName).path, &triggerConn), SQLITE_OK)
+    XCTAssertEqual(
+      sqlite3_exec(
+        triggerConn,
+        """
+        CREATE TRIGGER fail_second_digest BEFORE INSERT ON records
+        WHEN NEW.kind = 'digests'
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated disk failure during commit');
+        END;
+        """,
+        nil,
+        nil,
+        nil
+      ),
+      SQLITE_OK
+    )
+    state.preferences.intervalMinutes = 30
     state.digests.append(digest("二"))
     XCTAssertThrowsError(try disk.save(state))
-    sqlite3_exec(blocker, "ROLLBACK", nil, nil, nil); sqlite3_close(blocker)
-    XCTAssertEqual(try SnapshotPersistence(directory: directory).load().digests.map(\.text), ["一"], "失败不能部分提交")
+    XCTAssertEqual(sqlite3_exec(triggerConn, "DROP TRIGGER fail_second_digest", nil, nil, nil), SQLITE_OK)
+    sqlite3_close(triggerConn)
+    let afterRollback = try SnapshotPersistence(directory: directory).load()
+    XCTAssertEqual(afterRollback.digests.map(\.text), ["一"], "失败不能部分提交 records")
+    XCTAssertEqual(afterRollback.preferences.intervalMinutes, 15, "失败不能部分提交同事务已执行的 meta")
     try disk.save(state)
-    XCTAssertEqual(try SnapshotPersistence(directory: directory).load().digests.map(\.text), ["一", "二"])
+    let afterRetry = try SnapshotPersistence(directory: directory).load()
+    XCTAssertEqual(afterRetry.digests.map(\.text), ["一", "二"])
+    XCTAssertEqual(afterRetry.preferences.intervalMinutes, 30)
   }
 }

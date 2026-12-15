@@ -17,29 +17,9 @@ public struct SummaryConfiguration: Codable, Equatable, Sendable {
     self.reasoning = reasoning
   }
 
-  private func validatedComponents() throws -> URLComponents {
-    let input = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !input.isEmpty,
-          !input.contains(where: { $0.isWhitespace }),
-          let url = URLComponents(string: input),
-          let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
-          let host = url.host, !host.isEmpty,
-          url.user == nil, url.password == nil,
-          url.query == nil, url.fragment == nil else {
-      throw AppFailure.message("请输入有效的 HTTP / HTTPS Base URL，不包含密钥、查询参数或片段")
-    }
-    return url
-  }
-
-  private static func trimmedPath(_ raw: String) -> String {
-    var path = raw
-    while path.hasSuffix("/") { path.removeLast() }
-    return path
-  }
-
   public func responsesEndpoint() throws -> URL {
-    var url = try validatedComponents()
-    var path = Self.trimmedPath(url.path)
+    var url = try BaseURLValidator.validate(baseURL)
+    var path = BaseURLValidator.trimmedPath(url.path)
     if path.hasSuffix("/responses") {
       // 保留完整端点，仅去掉多余尾部斜杠。
     } else if path.hasSuffix("/models") {
@@ -56,8 +36,8 @@ public struct SummaryConfiguration: Codable, Equatable, Sendable {
   }
 
   public func modelsEndpoint() throws -> URL {
-    var url = try validatedComponents()
-    var path = Self.trimmedPath(url.path)
+    var url = try BaseURLValidator.validate(baseURL)
+    var path = BaseURLValidator.trimmedPath(url.path)
     if path.hasSuffix("/responses") {
       path = String(path.dropLast("/responses".count)) + "/models"
     } else if path.hasSuffix("/models") {
@@ -117,8 +97,9 @@ public enum ModelCatalog {
 
   public static func parse(_ data: Data) throws -> [CatalogModel] {
     guard data.count < 8 * 1024 * 1024,
-      let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { throw AppFailure.message("模型目录过大或格式错误") }
+          let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      throw AppFailure.message("模型目录过大或格式错误")
+    }
     let rows: [[String: Any]]
     let native: Bool
     if let standardRows = root["data"] as? [[String: Any]] {
@@ -139,22 +120,33 @@ public enum ModelCatalog {
       } else {
         id = row.string("id")
       }
-      guard !id.isEmpty, row.string("visibility") != "hide", row.string("visibility") != "hidden",
-        row["supported_in_api"] as? Bool != false, seen.insert(id).inserted
-      else { return nil }
-      let context = row.int("context_window")
-      let maxContext = row.int("max_context_window")
-      let output = row.int("max_tokens")
-      let levels = (row["supported_reasoning_levels"] as? [[String: Any]] ?? []).map {
-        $0.string("effort")
-      }.filter { !$0.isEmpty }
+      let visibility = row.string("visibility")
+      guard !id.isEmpty,
+            visibility != "hide",
+            visibility != "hidden",
+            row["supported_in_api"] as? Bool != false,
+            seen.insert(id).inserted else {
+        return nil
+      }
+      let context = JSONObjectReader.strictInt(row["context_window"]) ?? 0
+      let maxContext = JSONObjectReader.strictInt(row["max_context_window"]) ?? 0
+      let output = JSONObjectReader.strictInt(row["max_tokens"]) ?? 0
+      let levels = (row["supported_reasoning_levels"] as? [[String: Any]] ?? [])
+        .map { $0.string("effort") }
+        .filter { !$0.isEmpty }
+      let displayName = row.string("display_name")
+      let rawPercent = JSONObjectReader.strictInt(row["effective_context_window_percent"]) ?? 95
       return CatalogModel(
-        id: id, name: row.string("display_name").isEmpty ? id : row.string("display_name"),
-        context: context > 0 ? context : nil, maxContext: maxContext > 0 ? maxContext : nil,
+        id: id,
+        name: displayName.isEmpty ? id : displayName,
+        context: context > 0 ? context : nil,
+        maxContext: maxContext > 0 ? maxContext : nil,
         outputLimit: output > 0 ? output : nil,
-        effectivePercent: min(100, max(1, row["effective_context_window_percent"] as? Int ?? 95)),
-        reasoningLevels: levels, defaultReasoning: row["default_reasoning_level"] as? String,
-        native: native)
+        effectivePercent: min(100, max(1, rawPercent)),
+        reasoningLevels: levels,
+        defaultReasoning: row["default_reasoning_level"] as? String,
+        native: native
+      )
     }
     guard !models.isEmpty else { throw AppFailure.message("模型目录为空") }
     return models

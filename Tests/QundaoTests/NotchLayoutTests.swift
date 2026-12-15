@@ -5,6 +5,18 @@ import XCTest
 @testable import Qundao
 
 final class NotchLayoutTests: XCTestCase {
+  private struct FastRGBABitmap {
+    let width: Int
+    let height: Int
+    let bytes: [UInt8]
+  }
+
+  private var rgbaCache: [ObjectIdentifier: FastRGBABitmap] = [:]
+
+  override func tearDown() {
+    rgbaCache.removeAll(keepingCapacity: false)
+    super.tearDown()
+  }
   @MainActor
   func testCameraGapStaysCenteredForScreenAndWidthSettings() async {
     for (screen, camera, hasNotch) in [(1512.0, 185.0, true), (1728, 220, true), (1920, 50, false)] {
@@ -368,13 +380,76 @@ final class NotchLayoutTests: XCTestCase {
     }
   }
 
+  private func fastBitmap(for bitmap: NSBitmapImageRep) -> FastRGBABitmap? {
+    let key = ObjectIdentifier(bitmap)
+    if let cached = rgbaCache[key] {
+      return cached
+    }
+    let width = bitmap.pixelsWide
+    let height = bitmap.pixelsHigh
+    guard width > 0, height > 0, let cgImage = bitmap.cgImage else {
+      return nil
+    }
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    let drawn = bytes.withUnsafeMutableBytes { rawBuffer -> Bool in
+      guard let base = rawBuffer.baseAddress,
+            let ctx = CGContext(
+              data: base,
+              width: width,
+              height: height,
+              bitsPerComponent: 8,
+              bytesPerRow: width * 4,
+              space: colorSpace,
+              bitmapInfo: bitmapInfo
+            )
+      else {
+        return false
+      }
+      ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+      return true
+    }
+    guard drawn else { return nil }
+    let converted = FastRGBABitmap(width: width, height: height, bytes: bytes)
+    rgbaCache[key] = converted
+    return converted
+  }
+
   private func pixels(_ bitmap: NSBitmapImageRep, from: Int, to: Int, yFrom: Int = 0, yTo: Int? = nil,
                       matches: (CGFloat, CGFloat, CGFloat) -> Bool) -> Int {
-    var count = 0
     let lowerY = max(0, yFrom)
     let upperY = min(yTo ?? bitmap.pixelsHigh, bitmap.pixelsHigh)
+    let lowerX = max(0, from)
+    let upperX = min(to, bitmap.pixelsWide)
+    guard lowerY < upperY, lowerX < upperX else { return 0 }
+
+    if let fast = fastBitmap(for: bitmap) {
+      var count = 0
+      let width = fast.width
+      fast.bytes.withUnsafeBufferPointer { ptr in
+        for y in lowerY..<upperY {
+          let rowBase = y * width
+          for x in lowerX..<upperX {
+            let offset = (rowBase + x) << 2
+            let a = ptr[offset + 3]
+            guard a >= 128 else { continue }
+            let invA = 1.0 / CGFloat(a)
+            let r = CGFloat(ptr[offset]) * invA
+            let g = CGFloat(ptr[offset + 1]) * invA
+            let b = CGFloat(ptr[offset + 2]) * invA
+            if matches(r, g, b) {
+              count += 1
+            }
+          }
+        }
+      }
+      return count
+    }
+
+    var count = 0
     for y in lowerY..<upperY {
-      for x in max(0, from)..<min(to, bitmap.pixelsWide) {
+      for x in lowerX..<upperX {
         if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
            color.alphaComponent > 0.5, matches(color.redComponent, color.greenComponent, color.blueComponent) {
           count += 1

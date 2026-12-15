@@ -71,11 +71,12 @@ enum PerfProbe {
   /// 1：页面切换 + 刘海；notch：只测刘海。
   static var mode: String? { ProcessInfo.processInfo.environment["QUNDAO_PERF_BENCH"] }
   static var enabled: Bool { mode != nil }
+  private static var liveScrollObservers: [NSObjectProtocol] = []
   static func run(store: AppStore) {
     guard enabled else { return }
     Task { @MainActor in
       try? await Task.sleep(nanoseconds: 4_000_000_000)
-      let pages: [Page] = [.summary, .groups, .rules, .appearance, .connection, .logs, .attention]
+      let pages: [Page] = [.mail, .reminders, .summary, .groups, .rules, .appearance, .connection, .logs, .attention]
       if mode == "resize" { await resize(); return }
       if mode == "scroll" { await scroll(); return }
       if mode == "live" { observeLiveScroll(); return }
@@ -139,16 +140,17 @@ enum PerfProbe {
     let logger = Logger(subsystem: "cn.kiliter.qundao", category: "perf")
     var monitor: FrameMonitor?
     let center = NotificationCenter.default
-    center.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: nil, queue: .main) { _ in
+    let startToken = center.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated { if monitor == nil { monitor = FrameMonitor.start() } }
     }
-    center.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: nil, queue: .main) { note in
+    let endToken = center.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: nil, queue: .main) { note in
       MainActor.assumeIsolated {
         let name = (note.object as? NSScrollView).map { String(describing: type(of: $0.documentView ?? $0)) } ?? "?"
         if let report = monitor?.stop() { logger.notice("真实滚动 \(AppStore.shared.page.rawValue, privacy: .public) \(name, privacy: .public) \(report, privacy: .public)") }
         monitor = nil
       }
     }
+    liveScrollObservers = [startToken, endToken]
     logger.notice("真实滚动观察已开启")
   }
   /// 在各偏好设置页逐帧上下滚动可见的滚动视图，统计主线程帧间隔。
@@ -167,10 +169,8 @@ enum PerfProbe {
       let point = scroll.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
       for step in 0..<180 {
         let dy: Int32 = step < 90 ? -6 : 6
-        if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0),
-           let event = NSEvent(cgEvent: cg) {
+        if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: dy, wheel2: 0, wheel3: 0) {
           cg.location = window.convertPoint(toScreen: point)
-          _ = event
           if let located = NSEvent(cgEvent: cg) { scroll.scrollWheel(with: located) }
         }
         try? await Task.sleep(nanoseconds: 8_000_000)

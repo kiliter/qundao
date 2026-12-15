@@ -1,35 +1,19 @@
 import XCTest
 @testable import QundaoCore
 
-private final class SummaryStubURLProtocol: URLProtocol {
-  static var responder: ((URLRequest) throws -> (Int, Data))?
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func startLoading() {
-    do {
-      let (status, data) = try Self.responder!(request)
-      client?.urlProtocol(
-        self,
-        didReceive: HTTPURLResponse(
-          url: request.url!, statusCode: status, httpVersion: nil,
-          headerFields: ["Content-Type": "application/json"]
-        )!,
-        cacheStoragePolicy: .notAllowed
-      )
-      client?.urlProtocol(self, didLoad: data)
-      client?.urlProtocolDidFinishLoading(self)
-    } catch {
-      client?.urlProtocol(self, didFailWithError: error)
-    }
-  }
-  override func stopLoading() {}
-}
-
 final class SummaryResponsesTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    CoreTestURLProtocol.reset()
+  }
+
+  override func tearDown() {
+    CoreTestURLProtocol.reset()
+    super.tearDown()
+  }
+
   private func session() -> URLSession {
-    let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [SummaryStubURLProtocol.self]
-    return URLSession(configuration: config)
+    CoreTestURLProtocol.makeSession()
   }
 
   private func sampleMessage() -> Message {
@@ -39,24 +23,7 @@ final class SummaryResponsesTests: XCTestCase {
   private func validResponse() throws -> Data {
     let result = AIResult(summary: "需要确认发布时间", relevant: true, relevanceReason: "涉及发布", evidenceIDs: ["1"], judgements: [])
     let text = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
-    return try JSONSerialization.data(withJSONObject: [
-      "status": "completed",
-      "output": [["content": [["type": "output_text", "text": text]]]],
-    ])
-  }
-
-  private func readBody(_ request: URLRequest) throws -> [String: Any] {
-    var data = request.httpBody ?? Data()
-    if request.httpBody == nil, let stream = request.httpBodyStream {
-      stream.open(); defer { stream.close() }
-      var buffer = [UInt8](repeating: 0, count: 4_096)
-      while true {
-        let count = stream.read(&buffer, maxLength: buffer.count)
-        if count <= 0 { break }
-        data.append(buffer, count: count)
-      }
-    }
-    return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    return try CoreTestHTTP.responsesEnvelopeData(outputText: text)
   }
 
   func testSummaryConfigurationEndpointNormalization() throws {
@@ -140,7 +107,7 @@ final class SummaryResponsesTests: XCTestCase {
   }
 
   func testClientCatalogUsesCustomBaseURLAndStandardHeaders() async throws {
-    SummaryStubURLProtocol.responder = { request in
+    CoreTestURLProtocol.setDataResponder { request in
       XCTAssertEqual(request.url?.absoluteString, "https://proxy.example.com/openai/v1/models")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer sk-synthetic")
       XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "qundao/0.5")
@@ -157,9 +124,9 @@ final class SummaryResponsesTests: XCTestCase {
     let client = CPAClient(key: "sk-synthetic", baseURL: "https://proxy.example.com/openai/v1", session: session())
 
     // 1. reasoning 为空字符串时请求体不含 reasoning 字段
-    SummaryStubURLProtocol.responder = { request in
+    CoreTestURLProtocol.setDataResponder { request in
       XCTAssertEqual(request.url?.absoluteString, "https://proxy.example.com/openai/v1/responses")
-      let body = try self.readBody(request)
+      let body = try CoreTestHTTP.readJSONObject(request)
       XCTAssertEqual(body["model"] as? String, "gpt-5.4")
       XCTAssertNil(body["reasoning"])
       return (200, try self.validResponse())
@@ -170,8 +137,8 @@ final class SummaryResponsesTests: XCTestCase {
     )
 
     // 2. 手动填写模型（reasoningLevels 为空）且用户指定 reasoning 时直接传递 effort
-    SummaryStubURLProtocol.responder = { request in
-      let body = try self.readBody(request)
+    CoreTestURLProtocol.setDataResponder { request in
+      let body = try CoreTestHTTP.readJSONObject(request)
       let reasoning = try XCTUnwrap(body["reasoning"] as? [String: String])
       XCTAssertEqual(reasoning["effort"], "medium")
       return (200, try self.validResponse())
@@ -183,8 +150,8 @@ final class SummaryResponsesTests: XCTestCase {
 
     // 3. 目录列出了 reasoningLevels 时仅传递受支持的等级
     let catalogModel = try ModelCatalog.parse(Data(#"{"models":[{"slug":"o-test","supported_reasoning_levels":[{"effort":"low"}]}]}"#.utf8))[0]
-    SummaryStubURLProtocol.responder = { request in
-      let body = try self.readBody(request)
+    CoreTestURLProtocol.setDataResponder { request in
+      let body = try CoreTestHTTP.readJSONObject(request)
       XCTAssertNil(body["reasoning"])
       return (200, try self.validResponse())
     }
@@ -195,7 +162,7 @@ final class SummaryResponsesTests: XCTestCase {
   }
 
   func testClientHTTPErrorUsesNewMessageWithoutLeakingBody() async {
-    SummaryStubURLProtocol.responder = { _ in (401, Data("secret-upstream-response-body".utf8)) }
+    CoreTestURLProtocol.setDataResponder { _ in (401, Data("secret-upstream-response-body".utf8)) }
     let client = CPAClient(key: "sk-synthetic", baseURL: "https://proxy.example.com/v1", session: session())
     do {
       _ = try await client.catalog()

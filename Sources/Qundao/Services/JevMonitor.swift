@@ -2,12 +2,17 @@ import Foundation
 import QundaoCore
 
 /// 缓冲 flush 后判断一批，整批全部判断结束后只提交一次群任务。失败批次落盘并退避。
+/// 采用信号唤醒 + 最近 `retryAt` 截止时间休眠，零批次时完全挂起，消除空闲态 200ms 轮询 CPU 唤醒。
 @MainActor final class JevMonitor {
   private weak var store: AppStore?
   private var task: Task<Void, Never>?
+  private var sleepWakeTask: Task<Void, Never>?
+  private var wakeContinuation: CheckedContinuation<Void, Never>?
+  private var hasPendingWakeSignal = false
   private var generation = UUID()
   typealias Evaluate = (JevClient, [Message], [Message], Preferences, String) async throws -> [JevDecision]
   private let evaluate: Evaluate
+
   init(store: AppStore, evaluate: @escaping Evaluate = { client, messages, context, preferences, selfID in
     try await client.decide(messages: messages, context: context, names: preferences.names,
                             keywords: preferences.keywords, selfID: selfID)
@@ -15,6 +20,18 @@ import QundaoCore
     self.store = store
     self.evaluate = evaluate
   }
+
+  /// 通知监控循环有新批次入队、配置变更或 `decisionBatches` 被更新，立即打断等待。
+  func wake() {
+    hasPendingWakeSignal = true
+    sleepWakeTask?.cancel()
+    sleepWakeTask = nil
+    if let cont = wakeContinuation {
+      wakeContinuation = nil
+      cont.resume()
+    }
+  }
+
   func receive(_ messages: [Message], scope: ConversationScope, summaryTriggered: Bool = false) {
     guard let store, store.messageAdmission.allows(scope) else { return }
     let messages = messages.filter { store.messageAdmission.allows($0) && $0.groupID == scope.group }
@@ -24,42 +41,112 @@ import QundaoCore
     // 复用既有字段：表示本群摘要已由其他途径提交，Jev 结果不再重复触发群任务。
     batch.fallbackTriggered = summaryTriggered
     store.snapshot.decisionBatches?.append(batch)
+    wake()
   }
+
   func start() {
     stop()
     if let store {
+      store.registerActiveJevMonitor(self)
       store.syncUpstreamConfigState()
       store.decisionStatus = store.preferences.usesJev
         ? (store.jevKey.isEmpty ? "Jev 未配置，使用本地识别" : "Jev 等待消息") : "本地识别"
     }
     let current = generation
+    hasPendingWakeSignal = false
     task = Task { [weak self] in
-      guard let self, let store = self.store else { return }
-      while !Task.isCancelled, generation == current {
-        if let batch = store.snapshot.decisionBatches?.first(where: {
-          store.messageAdmission.allows($0.scope) && $0.retryAt <= Date()
-        }) {
-          if store.preferences.usesJev, !store.jevKey.isEmpty { await decide(batch, current: current) }
-          else {
-            fallback(batch)
-            store.snapshot.decisionBatches?.removeAll { $0.id == batch.id }
+      guard let self else { return }
+      while !Task.isCancelled, self.generation == current {
+        guard let store = self.store else { break }
+        let now = Date()
+        let allowedBatches = (store.snapshot.decisionBatches ?? []).filter {
+          store.messageAdmission.allows($0.scope)
+        }
+
+        if let readyBatch = allowedBatches.first(where: { $0.retryAt <= now }) {
+          self.hasPendingWakeSignal = false
+          if store.preferences.usesJev, !store.jevKey.isEmpty {
+            await self.decide(readyBatch, current: current)
+          } else {
+            self.fallback(readyBatch)
+            store.snapshot.decisionBatches?.removeAll { $0.id == readyBatch.id }
             store.save()
           }
+          continue
         }
+
         if !store.preferences.usesJev || store.jevKey.isEmpty {
-          // 每 200ms 一轮；值相同不写，避免反复通知界面。
           let status = store.preferences.usesJev ? "Jev 未配置，使用本地识别" : "本地识别"
           if store.decisionStatus != status { store.decisionStatus = status }
         }
-        try? await Task.sleep(nanoseconds: 200_000_000)
+
+        if self.hasPendingWakeSignal {
+          self.hasPendingWakeSignal = false
+          continue
+        }
+
+        let nextRetryAt = allowedBatches.map(\.retryAt).min()
+        await self.waitUntilWakeOrDeadline(nextRetryAt, generation: current)
       }
     }
   }
+
   func stop() {
-    generation = UUID(); task?.cancel(); task = nil
+    generation = UUID()
+    hasPendingWakeSignal = false
+    sleepWakeTask?.cancel()
+    sleepWakeTask = nil
+    if let cont = wakeContinuation {
+      wakeContinuation = nil
+      cont.resume()
+    }
+    task?.cancel()
+    task = nil
     store?.jevJudging = nil
     store?.refreshActivity()
   }
+
+  private func waitUntilWakeOrDeadline(_ deadline: Date?, generation current: UUID) async {
+    guard !Task.isCancelled, generation == current, !hasPendingWakeSignal else { return }
+    if let deadline {
+      let delaySeconds = deadline.timeIntervalSinceNow
+      guard delaySeconds > 0.005 else { return }
+      let clampedNanoseconds = UInt64(min(delaySeconds, 60.0) * 1_000_000_000)
+      let timerTask = Task { [weak self] in
+        try? await Task.sleep(nanoseconds: clampedNanoseconds)
+        guard !Task.isCancelled, let self, self.generation == current else { return }
+        if let cont = self.wakeContinuation {
+          self.wakeContinuation = nil
+          cont.resume()
+        }
+      }
+      sleepWakeTask = timerTask
+    }
+
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        if Task.isCancelled || self.generation != current || self.hasPendingWakeSignal {
+          self.hasPendingWakeSignal = false
+          continuation.resume()
+        } else {
+          self.wakeContinuation = continuation
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.sleepWakeTask?.cancel()
+        self.sleepWakeTask = nil
+        if let cont = self.wakeContinuation {
+          self.wakeContinuation = nil
+          cont.resume()
+        }
+      }
+    }
+    sleepWakeTask?.cancel()
+    sleepWakeTask = nil
+  }
+
   @discardableResult private func fallback(_ batch: DecisionBatch) -> Bool {
     guard let store else { return false }
     let batch = refreshed(batch, store: store)
@@ -76,20 +163,24 @@ import QundaoCore
     if related, !batch.fallbackTriggered { store.enqueue(batch.scope.group) }
     return related
   }
+
   /// REST 补查可能在模型等待期间补齐推送缺失的发送人身份，不能继续使用旧批次判为他人发言。
   private func refreshed(_ batch: DecisionBatch, store: AppStore) -> DecisionBatch {
     var latest = store.snapshot.decisionBatches?.first(where: { $0.id == batch.id }) ?? batch
     let keys = Set(latest.messages.map(\.key))
-    let messages = Dictionary(store.snapshot.messages.filter { keys.contains($0.key) }.map { ($0.key, $0) },
-                              uniquingKeysWith: { _, last in last })
+    let messages = Dictionary(
+      store.snapshot.messages.lazy.filter { keys.contains($0.key) }.map { ($0.key, $0) },
+      uniquingKeysWith: { _, last in last }
+    )
     latest.messages = latest.messages.map { messages[$0.key] ?? $0 }
     return latest
   }
+
   private func decide(_ batch: DecisionBatch, current: UUID) async {
     guard let store, store.messageAdmission.allows(batch.scope), batch.messages.allSatisfy(store.messageAdmission.allows) else { return }
     let prefs = store.preferences
     let selfID = store.activeAccount?.subjectID ?? ""
-    let name = store.snapshot.groups.first(where: { $0.id == batch.scope.group })?.name ?? batch.scope.group
+    let name = store.groupName(batch.scope.group)
     store.jevJudging = batch.scope.group
     store.refreshActivity()
     defer {
@@ -104,23 +195,25 @@ import QundaoCore
         store.log.record($0)
       })
       let keys = Set(batch.messages.map(\.key))
+      let minContextTimestamp = (batch.messages.first?.timestamp ?? 0) - 300_000
       var context: [Message] = [], contextBytes = 0
       for message in store.snapshot.messages.filter({
         $0.accountID == batch.scope.account && $0.groupID == batch.scope.group && !keys.contains($0.key)
-          && $0.timestamp >= (batch.messages.first?.timestamp ?? 0) - 300_000
+          && $0.timestamp >= minContextTimestamp
       }).sorted(by: { $0.timestamp > $1.timestamp }).prefix(12) {
         if contextBytes + message.text.utf8.count < 15_000 {
           context.append(message); contextBytes += message.text.utf8.count
         }
       }
+      let orderedContext = Array(context.reversed())
       // 提示词也计入实际请求预算；长消息完整分片，编号在每个请求内重新绑定。
-      let chunks = try client.prepareBatches(messages: batch.messages, context: context.reversed(),
+      let chunks = try client.prepareBatches(messages: batch.messages, context: orderedContext,
         names: prefs.names, keywords: prefs.keywords, selfID: selfID)
       var results: [JevDecision] = []
       for chunk in chunks {
         try Task.checkCancellation()
         guard generation == current, store.messageAdmission.allows(batch.scope) else { throw CancellationError() }
-        let part = try await evaluate(client, chunk, context.reversed(), prefs, selfID)
+        let part = try await evaluate(client, chunk, orderedContext, prefs, selfID)
         results += part
       }
       try Task.checkCancellation()
@@ -159,7 +252,7 @@ import QundaoCore
       let related = fallback(batch)
       store.snapshot.decisionBatches?[index].fallbackTriggered = batch.fallbackTriggered || related
       let attempts = batch.attempts + 1
-      let retryAt = Date().addingTimeInterval(min(300, pow(2, Double(min(attempts, 6))) * 5))
+      let retryAt = AppStore.exponentialRetryDate(attempts: attempts)
       store.snapshot.decisionBatches?[index].attempts = attempts
       store.snapshot.decisionBatches?[index].retryAt = retryAt
       store.recordUpstreamIssue(.decision,

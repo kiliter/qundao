@@ -3,73 +3,23 @@ import SQLite3
 import XCTest
 @testable import QundaoCore
 
-private final class MailStubURLProtocol: URLProtocol {
-  private static let lock = NSLock()
-  private static var _responder: ((URLRequest) throws -> (Int, Data))?
-
-  static var responder: ((URLRequest) throws -> (Int, Data))? {
-    get {
-      lock.lock()
-      defer { lock.unlock() }
-      return _responder
-    }
-    set {
-      lock.lock()
-      defer { lock.unlock() }
-      _responder = newValue
-    }
-  }
-
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-  override func startLoading() {
-    do {
-      guard let handler = Self.responder else {
-        throw URLError(.badServerResponse)
-      }
-      let (status, data) = try handler(request)
-      let response = HTTPURLResponse(
-        url: request.url!,
-        statusCode: status,
-        httpVersion: nil,
-        headerFields: ["Content-Type": "application/json"]
-      )!
-      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: data)
-      client?.urlProtocolDidFinishLoading(self)
-    } catch {
-      client?.urlProtocol(self, didFailWithError: error)
-    }
-  }
-
-  override func stopLoading() {}
-}
-
 final class MailCoreTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    CoreTestURLProtocol.reset()
+  }
+
+  override func tearDown() {
+    CoreTestURLProtocol.reset()
+    super.tearDown()
+  }
+
   private func stubSession() -> URLSession {
-    let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [MailStubURLProtocol.self]
-    return URLSession(configuration: config)
+    CoreTestURLProtocol.makeSession()
   }
 
   private func tempDirectory() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("qundao-mailcore-\(UUID().uuidString)")
-  }
-
-  private func readJSONBody(_ request: URLRequest) throws -> [String: Any] {
-    var data = request.httpBody ?? Data()
-    if data.isEmpty, let stream = request.httpBodyStream {
-      stream.open()
-      defer { stream.close() }
-      var buffer = [UInt8](repeating: 0, count: 4_096)
-      while true {
-        let count = stream.read(&buffer, maxLength: buffer.count)
-        if count <= 0 { break }
-        data.append(buffer, count: count)
-      }
-    }
-    return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
   }
 
   // MARK: - MailModels Three-State Lifecycle & Legacy Migration
@@ -281,14 +231,14 @@ final class MailCoreTests: XCTestCase {
     XCTAssertFalse(MailAnalyzerClient.defaultSystemPrompt.contains("订阅推广"))
     XCTAssertFalse(MailAnalyzerClient.defaultSystemPrompt.contains("账单报销"))
 
-    MailStubURLProtocol.responder = { request in
+    CoreTestURLProtocol.setDataResponder { request in
       XCTAssertEqual(request.httpMethod, "POST")
       XCTAssertEqual(request.url?.absoluteString, "https://proxy.example.com/openai/v1/responses")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(secretKey)")
       XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "qundao/0.5")
       XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
 
-      let body = try self.readJSONBody(request)
+      let body = try CoreTestHTTP.readJSONObject(request)
       XCTAssertEqual(body["model"] as? String, "gpt-5.4")
       XCTAssertEqual(body["store"] as? Bool, false)
       XCTAssertEqual(body["stream"] as? Bool, false)
@@ -403,7 +353,7 @@ final class MailCoreTests: XCTestCase {
     // HTTP 401 错误被动返回中文说明，不泄露上游响应体或密钥
     let secretKey = "sk-mail-401-secret"
     var failureTraces: [DiagnosticRecord] = []
-    MailStubURLProtocol.responder = { _ in
+    CoreTestURLProtocol.setDataResponder { _ in
       (401, Data("upstream-sensitive-detail-\(secretKey)".utf8))
     }
     let client = MailAnalyzerClient(

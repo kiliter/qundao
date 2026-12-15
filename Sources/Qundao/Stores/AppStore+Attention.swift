@@ -10,7 +10,7 @@ extension AppStore {
     return pendingAttention.entries
   }
 
-  /// 仅待阅记录（含合并标签与群分组）；单次 `AttentionFeed.assemble` 组装，快照或账号变化后重新计算。
+  /// 仅待阅记录（含合并标签与群分组）；单次 `AttentionFeed.threads` 组装，快照或账号变化后重新计算。
   var pendingAttentionWithTags: (entries: [AttentionEntry], tags: [String: [Attention]], threads: [AttentionThread]) {
     _ = digestsRevision; _ = attentionsRevision
     let account = preferences.accountID
@@ -55,21 +55,23 @@ extension AppStore {
   var pendingFocusCount: Int { pendingAttention.entries.count }
   /// 刘海与主导航「需要关注」汇总待阅数：微信待关注记录 + 刘海待决策新邮件；不影响「一键已阅」仅作用于微信条目的本地语义。
   var totalNotchFocusCount: Int { pendingFocusCount + mailStore.notchMails.count }
+
   func captureFocusSelection(_ entries: [AttentionEntry]) -> ReadingSelection {
-    ReadingSelection(entries: entries, attentions: snapshot.attentions, account: preferences.accountID)
+    ReadingSelection(entries: entries, attentions: allAttentions, account: preferences.accountID)
   }
+
   func readFocusSelection(_ selection: ReadingSelection) {
     guard selection.account == preferences.accountID else { return }
     setViewed(digestIDs: selection.digestIDs, attentionIDs: selection.attentionIDs)
   }
+
   func readFocusEntries(_ entries: [AttentionEntry]) {
     readFocusSelection(captureFocusSelection(entries))
   }
 
   /// 跳转到「待办事项」页并定位指定提醒事项。
   func inspectReminder(_ reminderIDOrExternalID: String) {
-    let target = remindersStore.reminder(for: reminderIDOrExternalID)
-      ?? remindersStore.reminders.first(where: { $0.externalId == reminderIDOrExternalID })
+    let target = remindersStore.liveReminder(matchingIDOrExternalID: reminderIDOrExternalID)
     if let target {
       remindersStore.selectSidebar(.list(target.calendarId))
       remindersStore.selectedReminderId = target.id
@@ -106,36 +108,12 @@ extension AppStore {
     }
 
     static func evidenceLines(from messages: [Message], highlightedIDs: Set<String> = [], limit: Int = 5) -> [String] {
-      guard !messages.isEmpty, limit > 0 else { return [] }
-      let sorted = messages.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
-      var chosen: [Message] = []
-      var seenKeys: Set<String> = []
-      if !highlightedIDs.isEmpty {
-        for msg in sorted where highlightedIDs.contains(msg.id) && chosen.count < limit {
-          if seenKeys.insert(msg.key).inserted {
-            chosen.append(msg)
-          }
-        }
-      }
-      if chosen.count < limit {
-        for msg in sorted.suffix(limit) where chosen.count < limit {
-          if seenKeys.insert(msg.key).inserted {
-            chosen.append(msg)
-          }
-        }
-      }
-      return chosen
-        .sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
-        .compactMap { msg in
-          let cleanText = msg.text
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-          guard !cleanText.isEmpty else { return nil }
-          let sender = msg.sender.trimmingCharacters(in: .whitespacesAndNewlines)
-          let clipped = cleanText.count > 120 ? String(cleanText.prefix(120)) + "…" : cleanText
-          return sender.isEmpty ? clipped : "\(sender)：\(clipped)"
-        }
+      EvidenceExcerptSelector.formatEvidenceLines(
+        from: messages,
+        highlightedIDs: highlightedIDs,
+        maxBodyChars: 120,
+        limit: limit
+      )
     }
   }
 
@@ -318,7 +296,7 @@ extension AppStore {
     } else if !targetGroup.isEmpty && digests.contains(where: { $0.groupID == targetGroup }) {
       summaryGroupID = targetGroup
       page = .summary
-    } else if let matchedAttention = snapshot.attentions.first(where: {
+    } else if let matchedAttention = allAttentions.first(where: {
       $0.message.accountID == currentAccount && ($0.id == targetRecord || (!targetGroup.isEmpty && $0.message.groupID == targetGroup))
     }) {
       detail = matchedAttention

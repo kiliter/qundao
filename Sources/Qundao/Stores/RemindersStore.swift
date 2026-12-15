@@ -25,35 +25,101 @@ private enum ReminderStoreFormatters {
   }()
 }
 
-/// 线程安全任务与监听器生命周期容器，支持在 nonisolated `deinit` 中安全清理。
+/// 严格加锁的线程安全任务与观察者生命周期容器，支持在 nonisolated `deinit` 中零数据竞争清理。
 private final class RemindersLifecycleBag: @unchecked Sendable {
+  struct RefreshEntry {
+    let id: UUID
+    let includesCompleted: Bool
+    let task: Task<Void, Never>
+  }
+
   private let lock = NSLock()
   private let backend: RemindersBackendProtocol
-  var changeDebounceTask: Task<Void, Never>?
-  var toastDismissTask: Task<Void, Never>?
-  var activeRefreshTask: Task<Void, Never>?
-  var searchDebounceTask: Task<Void, Never>?
+  private var changeDebounceTask: Task<Void, Never>?
+  private var toastDismissTask: Task<Void, Never>?
+  private var activeRefresh: RefreshEntry?
+  private var searchDebounceTask: Task<Void, Never>?
+  private var dayChangeObserver: NSObjectProtocol?
 
   init(backend: RemindersBackendProtocol) {
     self.backend = backend
+  }
+
+  func setChangeDebounceTask(_ next: Task<Void, Never>?) {
+    let old: Task<Void, Never>? = lock.withLock {
+      let prev = changeDebounceTask
+      changeDebounceTask = next
+      return prev
+    }
+    old?.cancel()
+  }
+
+  func setToastDismissTask(_ next: Task<Void, Never>?) {
+    let old: Task<Void, Never>? = lock.withLock {
+      let prev = toastDismissTask
+      toastDismissTask = next
+      return prev
+    }
+    old?.cancel()
+  }
+
+  func setSearchDebounceTask(_ next: Task<Void, Never>?) {
+    let old: Task<Void, Never>? = lock.withLock {
+      let prev = searchDebounceTask
+      searchDebounceTask = next
+      return prev
+    }
+    old?.cancel()
+  }
+
+  func currentRefreshEntry() -> RefreshEntry? {
+    lock.withLock { activeRefresh }
+  }
+
+  func setRefreshEntry(_ entry: RefreshEntry) {
+    lock.withLock { activeRefresh = entry }
+  }
+
+  func clearRefreshEntryIfMatching(id: UUID) {
+    lock.withLock {
+      if activeRefresh?.id == id {
+        activeRefresh = nil
+      }
+    }
+  }
+
+  func setDayChangeObserver(_ next: NSObjectProtocol?) {
+    let old: NSObjectProtocol? = lock.withLock {
+      let prev = dayChangeObserver
+      dayChangeObserver = next
+      return prev
+    }
+    if let old {
+      NotificationCenter.default.removeObserver(old)
+    }
   }
 
   func cancelAll() {
     lock.lock()
     let t1 = changeDebounceTask
     let t2 = toastDismissTask
-    let t3 = activeRefreshTask
+    let t3 = activeRefresh?.task
     let t4 = searchDebounceTask
+    let dayObs = dayChangeObserver
     changeDebounceTask = nil
     toastDismissTask = nil
-    activeRefreshTask = nil
+    activeRefresh = nil
     searchDebounceTask = nil
+    dayChangeObserver = nil
     lock.unlock()
 
     t1?.cancel()
     t2?.cancel()
     t3?.cancel()
     t4?.cancel()
+    if let dayObs {
+      NotificationCenter.default.removeObserver(dayObs)
+    }
     backend.stopObservingChanges()
   }
 }
@@ -69,28 +135,29 @@ final class RemindersStore {
   static let wechatLinksKey = "cn.kiliter.qundao.reminders.wechatLinks"
 
   // MARK: - Dependencies
-  private let backend: RemindersBackendProtocol
-  private let urgentStore: UrgentMetadataStore
-  private let defaults: UserDefaults
+  let backend: RemindersBackendProtocol
+  let urgentStore: UrgentMetadataStore
+  let defaults: UserDefaults
   @ObservationIgnored private let lifecycle: RemindersLifecycleBag
-  @ObservationIgnored private let nowProvider: () -> Date
+  @ObservationIgnored let nowProvider: () -> Date
   @ObservationIgnored var urlOpener: ((URL) -> Void)?
   @ObservationIgnored var wechatDeepLinkHandler: ((String, String, String) -> Void)?
   @ObservationIgnored var onWatchedRemindersChanged: (() -> Void)?
   @ObservationIgnored var onRemindersCatalogOrItemsChanged: (() -> Void)?
 
-  @ObservationIgnored private var activeRefreshIncludesCompleted = false
   @ObservationIgnored private var hasStartedObserving = false
-  @ObservationIgnored private var hasIncompleteLoadSucceeded = false
-  @ObservationIgnored private var hasFullLoadSucceeded = false
-  @ObservationIgnored private var lastNotifiedReminders: [ReminderItem] = []
-  @ObservationIgnored private var lastNotifiedLoadedFlag = false
+  @ObservationIgnored private(set) var hasIncompleteLoadSucceeded = false
+  @ObservationIgnored private(set) var hasFullLoadSucceeded = false
   @ObservationIgnored private var lastSuccessfulSyncAt: Date = .distantPast
   static let foregroundRefreshThrottleInterval: TimeInterval = 8.0
   @ObservationIgnored private var inFlightSelfWrites = 0
   @ObservationIgnored private var selfWriteSuppressUntil: Date = .distantPast
   @ObservationIgnored private var watchedInitialized: Bool
   @ObservationIgnored private var isReconcilingWatched = false
+  @ObservationIgnored var explicitlyDeletedReminderKeys: Set<String> = []
+
+  /// 每次提醒集合、外部 ID 索引或加载完成状态发生变化时递增，供邮件待办页轻量订阅双向对账。
+  private(set) var reconciliationRevision: Int = 0
 
   // MARK: - Auth & Data
   var authState: RemindersAuthState
@@ -104,12 +171,9 @@ final class RemindersStore {
   }
   var reminders: [ReminderItem] = [] {
     didSet {
-      guard !isBatchUpdating, oldValue != reminders else { return }
-      let newIDs = Set(reminders.map(\.id))
-      let removedIDs = Set(oldValue.map(\.id)).subtracting(newIDs)
-      if !removedIDs.isEmpty {
-        pruneWeChatLinks(deletedReminderIDs: removedIDs)
-      }
+      guard oldValue != reminders else { return }
+      recordRemovedReminderKeys(from: oldValue, to: reminders)
+      guard !isBatchUpdating else { return }
       rebuildDerivedState()
     }
   }
@@ -190,14 +254,14 @@ final class RemindersStore {
   }
 
   // MARK: - WeChat Memo Linkage & Re-entrancy State
-  private var wechatReminderIDByRecordID: [String: String] = [:] {
+  var wechatReminderIDByRecordID: [String: String] = [:] {
     didSet {
       guard oldValue != wechatReminderIDByRecordID else { return }
       defaults.set(wechatReminderIDByRecordID, forKey: Self.wechatLinksKey)
     }
   }
-  private var inFlightWeChatRecordIDs: Set<String> = []
-  @ObservationIgnored private var wechatCreationWaiters: [String: [CheckedContinuation<ReminderItem, Error>]] = [:]
+  var inFlightWeChatRecordIDs: Set<String> = []
+  @ObservationIgnored var wechatCreationWaiters: [String: [CheckedContinuation<ReminderItem, Error>]] = [:]
 
   // MARK: - Navigation & Filters
   var selection: ReminderSidebarSelection = .smart(.today) {
@@ -245,8 +309,7 @@ final class RemindersStore {
   var searchQuery: String = "" {
     didSet {
       guard oldValue != searchQuery else { return }
-      lifecycle.searchDebounceTask?.cancel()
-      lifecycle.searchDebounceTask = nil
+      lifecycle.setSearchDebounceTask(nil)
       if !isBatchUpdating {
         rebuildFilteredBucketsOnly()
       }
@@ -260,9 +323,13 @@ final class RemindersStore {
   @ObservationIgnored private var lastDerivedNow: Date = .distantPast
   @ObservationIgnored private var cachedReminderIndexById: [String: Int] = [:]
   @ObservationIgnored private var cachedFilteredIdSet: Set<String> = []
+  @ObservationIgnored private var hasFetchedAvailableSources = false
+  @ObservationIgnored var cachedReminderByExternalId: [String: ReminderItem] = [:]
+  @ObservationIgnored var cachedMailReminderByMessageID: [String: ReminderItem] = [:]
   private var cachedAvailableSources: [ReminderSourceInfo] = []
+  private var cachedWritableCalendars: [ReminderCalendarItem] = []
   private var cachedCalendarById: [String: ReminderCalendarItem] = [:]
-  private var cachedReminderById: [String: ReminderItem] = [:]
+  var cachedReminderById: [String: ReminderItem] = [:]
   private var cachedRowDisplayById: [String: ReminderRowDisplayInfo] = [:]
   private var cachedGroupedCalendars: [(sourceTitle: String, calendars: [ReminderCalendarItem])] = []
   private var cachedSmartCounts: [ReminderSmartView: Int] = [:]
@@ -290,7 +357,7 @@ final class RemindersStore {
   var focusSearchTrigger: Int = 0
 
   // MARK: - Undo
-  private enum UndoAction {
+  enum UndoAction {
     case restoreItem(ReminderItem)
     case deleteCreated(id: String)
   }
@@ -332,10 +399,26 @@ final class RemindersStore {
     if let rawLinks = defaults.dictionary(forKey: Self.wechatLinksKey) as? [String: String] {
       self.wechatReminderIDByRecordID = rawLinks
     }
+
+    installDayChangeObserver()
   }
 
   deinit {
     lifecycle.cancelAll()
+  }
+
+  private func installDayChangeObserver() {
+    let token = NotificationCenter.default.addObserver(
+      forName: .NSCalendarDayChanged,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, self.hasLoadedRemindersAtLeastOnce else { return }
+        self.rebuildDerivedState()
+      }
+    }
+    lifecycle.setDayChangeObserver(token)
   }
 
   // MARK: - Multi-List 待(n) API
@@ -395,468 +478,14 @@ final class RemindersStore {
     }
   }
 
-  // MARK: - Mail-to-Reminder Bridge API
-
-  func resolvedMailTargetCalendarID(explicit: String? = nil) -> String? {
-    if let explicit = explicit?.trimmingCharacters(in: .whitespacesAndNewlines),
-       !explicit.isEmpty,
-       calendars.contains(where: { $0.id == explicit }) {
-      return explicit
-    }
-    if let pref = preferredMailTargetCalendarID,
-       !pref.isEmpty,
-       calendars.contains(where: { $0.id == pref }) {
-      return pref
-    }
-    if let mailCal = calendars.first(where: { $0.title == "邮件待办" && $0.allowsModifications })
-      ?? calendars.first(where: { $0.title == "邮件待办" }) {
-      return mailCal.id
-    }
-    if let defaultCal = calendars.first(where: { $0.isDefault && $0.allowsModifications })
-      ?? calendars.first(where: \.isDefault) {
-      return defaultCal.id
-    }
-    if let firstWritable = calendars.first(where: \.allowsModifications) ?? calendars.first {
-      return firstWritable.id
-    }
-    return nil
-  }
-
-  func ensureMailTargetCalendar(explicit: String? = nil) async throws -> String {
-    if !hasLoadedRemindersAtLeastOnce && backend.authorizationStatus().isAuthorized {
-      await refreshInternal(includeCompleted: true, showToast: false)
-    }
-    if let resolved = resolvedMailTargetCalendarID(explicit: explicit) {
-      return resolved
-    }
-
-    let created = try await withSelfWriteSuppression {
-      try await backend.createCalendar(
-        title: "邮件待办",
-        colorHex: "#E60012",
-        sourceIdentifier: nil
-      )
-    }
-    performBatchUpdate {
-      if !calendars.contains(where: { $0.id == created.id }) {
-        calendars.append(created)
-      }
-      watchedCalendarIDs.insert(created.id)
-    }
-    return created.id
-  }
-
-  func createReminderFromMail(
-    title: String,
-    summaryDetail: String,
-    senderDisplay: String,
-    originalSubject: String,
-    messageURLString: String,
-    dueDateISO: String? = nil,
-    dueTimeHHMM: String? = nil,
-    priorityString: String = "medium",
-    targetCalendarID: String? = nil,
-    duePreset: ReminderDuePreset? = nil,
-    explicitDueDate: Date? = nil,
-    explicitHasTime: Bool? = nil,
-    explicitHour: Int? = nil,
-    explicitMinute: Int? = nil
-  ) async throws -> ReminderItem {
-    let resolvedCalendarID = try await ensureMailTargetCalendar(explicit: targetCalendarID)
-    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let finalTitle = trimmedTitle.isEmpty
-      ? (originalSubject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "邮件待办事项" : originalSubject)
-      : trimmedTitle
-
-    let trimmedURL = messageURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-    var noteLines: [String] = [
-      "【邮件待办总结】\(summaryDetail.trimmingCharacters(in: .whitespacesAndNewlines))",
-      "发件人：\(senderDisplay.trimmingCharacters(in: .whitespacesAndNewlines))",
-      "原主题：\(originalSubject.trimmingCharacters(in: .whitespacesAndNewlines))",
-    ]
-    if !trimmedURL.isEmpty {
-      noteLines.append("原邮件：\(trimmedURL)")
-    }
-    let notes = noteLines.joined(separator: "\n")
-
-    let schedule = resolveBridgeSchedule(
-      dueDateISO: dueDateISO,
-      dueTimeHHMM: dueTimeHHMM,
-      duePreset: duePreset,
-      explicitDueDate: explicitDueDate,
-      explicitHasTime: explicitHasTime,
-      explicitHour: explicitHour,
-      explicitMinute: explicitMinute
-    )
-
-    let priority = ReminderPriority(mailPriorityString: priorityString)
-    let earlyReminder: EarlyReminderOption = (priority == .high || schedule.hasTime) ? .m15 : .none
-
-    let draft = ReminderDraft(
-      calendarId: resolvedCalendarID,
-      title: finalTitle,
-      notes: notes,
-      urlString: trimmedURL,
-      dueDate: schedule.dueDate,
-      hasTime: schedule.hasTime,
-      dueTimeHour: schedule.hour,
-      dueTimeMinute: schedule.minute,
-      isUrgent: false,
-      recurrence: .none,
-      earlyReminder: earlyReminder,
-      priority: priority
-    )
-
-    let created = try await withSelfWriteSuppression {
-      try await backend.createReminder(draft)
-    }
-
-    if let existingIdx = indexForReminder(id: created.id) {
-      applyReminderPatch(created, at: existingIdx)
-    } else {
-      reminders.insert(created, at: 0)
-    }
-    selectedReminderId = created.id
-    pushUndoAction(.deleteCreated(id: created.id))
-    showHud("已添加到提醒事项", tag: "EventKit", canUndo: true)
-    return created
-  }
-
-  func liveReminder(matchingIDOrExternalID key: String?) -> ReminderItem? {
-    guard let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !trimmed.isEmpty else {
-      return nil
-    }
-    if let direct = cachedReminderById[trimmed] {
-      return direct
-    }
-    return reminders.first { item in
-      item.id == trimmed || item.externalId == trimmed
-    }
-  }
-
-  func deleteReminderIfPresent(matchingIDOrExternalID key: String?) async {
-    guard let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !trimmed.isEmpty else {
-      return
-    }
-    if liveReminder(matchingIDOrExternalID: trimmed) == nil,
-       hasIncompleteLoadSucceeded && !hasFullLoadSucceeded && authState.isAuthorized {
-      await ensureFullLoadedIfAuthorized()
-    }
-    if let target = liveReminder(matchingIDOrExternalID: trimmed) {
-      await deleteReminder(target.id)
-    }
-  }
-
-  private func resolveBridgeSchedule(
-    dueDateISO: String?,
-    dueTimeHHMM: String?,
-    duePreset: ReminderDuePreset?,
-    explicitDueDate: Date?,
-    explicitHasTime: Bool?,
-    explicitHour: Int?,
-    explicitMinute: Int?
-  ) -> (dueDate: Date?, hasTime: Bool, hour: Int, minute: Int) {
-    let cal = ReminderItem.gregorianCalendar
-    let now = nowProvider()
-
-    if let explicitDueDate {
-      let hasTime = explicitHasTime ?? (explicitHour != nil)
-      return (
-        dueDate: cal.startOfDay(for: explicitDueDate),
-        hasTime: hasTime,
-        hour: explicitHour ?? 9,
-        minute: explicitMinute ?? 0
-      )
-    }
-
-    if let duePreset {
-      return duePreset.resolve(now: now, calendar: cal)
-    }
-
-    let isoDate = FastTimeParser.parseISODate(dueDateISO, calendar: cal)
-    let parsedTime = dueTimeHHMM.flatMap { FastTimeParser.parse($0) }
-
-    if let isoDate {
-      return (
-        dueDate: isoDate,
-        hasTime: parsedTime != nil,
-        hour: parsedTime?.hour ?? 9,
-        minute: parsedTime?.minute ?? 0
-      )
-    }
-
-    if let parsedTime {
-      return (
-        dueDate: cal.startOfDay(for: now),
-        hasTime: true,
-        hour: parsedTime.hour,
-        minute: parsedTime.minute
-      )
-    }
-
-    return ReminderDuePreset.today.resolve(now: now, calendar: cal)
-  }
-
-  // MARK: - WeChat-to-Reminder ("加入备忘") Bridge API
-
-  func isAddingWeChatMemo(_ recordID: String) -> Bool {
-    let trimmed = recordID.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return false }
-    return inFlightWeChatRecordIDs.contains(trimmed)
-  }
-
-  func linkedReminder(forWeChatRecordID recordID: String) -> ReminderItem? {
-    let trimmed = recordID.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-
-    if let mappedID = wechatReminderIDByRecordID[trimmed] {
-      if let item = cachedReminderById[mappedID] ?? reminders.first(where: { $0.id == mappedID }) {
-        return item
-      }
-    }
-
-    if let scanned = reminders.first(where: { WeChatDeepLinkBuilder.parse($0.urlString)?.recordID == trimmed }) {
-      return scanned
-    }
-
-    return nil
-  }
-
-  func createReminderFromWeChat(
-    recordID: String,
-    accountID: String,
-    groupID: String,
-    groupName: String,
-    preferredTitle: String?,
-    summaryText: String,
-    reason: String,
-    evidenceLines: [String],
-    dueDateISO: String? = nil,
-    dueTimeHHMM: String? = nil,
-    targetCalendarID: String? = nil,
-    duePreset: ReminderDuePreset? = nil,
-    explicitDueDate: Date? = nil,
-    explicitHasTime: Bool? = nil,
-    explicitHour: Int? = nil,
-    explicitMinute: Int? = nil
-  ) async throws -> ReminderItem {
-    let trimmedRecordID = recordID.trimmingCharacters(in: .whitespacesAndNewlines)
-
-    if !trimmedRecordID.isEmpty, let existing = linkedReminder(forWeChatRecordID: trimmedRecordID) {
-      return existing
-    }
-
-    if !trimmedRecordID.isEmpty, inFlightWeChatRecordIDs.contains(trimmedRecordID) {
-      return try await withCheckedThrowingContinuation { continuation in
-        wechatCreationWaiters[trimmedRecordID, default: []].append(continuation)
-      }
-    }
-
-    if !trimmedRecordID.isEmpty {
-      inFlightWeChatRecordIDs.insert(trimmedRecordID)
-    }
-
-    do {
-      if !hasLoadedRemindersAtLeastOnce && backend.authorizationStatus().isAuthorized {
-        await refreshInternal(includeCompleted: true, showToast: false)
-        if !trimmedRecordID.isEmpty, let existingAfterLoad = linkedReminder(forWeChatRecordID: trimmedRecordID) {
-          finishInFlightWeChatCreation(recordID: trimmedRecordID, result: .success(existingAfterLoad))
-          return existingAfterLoad
-        }
-      }
-
-      let resolvedCalendarID = try await ensureMailTargetCalendar(explicit: targetCalendarID)
-      let cleanGroup = Self.normalizedGroupName(groupName)
-      let finalTitle = Self.deriveWeChatMemoTitle(
-        groupName: cleanGroup,
-        preferredTitle: preferredTitle,
-        summaryText: summaryText
-      )
-
-      let cleanRecordForURL = trimmedRecordID.isEmpty ? UUID().uuidString : trimmedRecordID
-      let cleanGroupID = groupID.trimmingCharacters(in: .whitespacesAndNewlines)
-      let resolvedGroupIDForURL = cleanGroupID.isEmpty ? cleanGroup : cleanGroupID
-      let deepLinkURL = WeChatDeepLinkBuilder.buildURLString(
-        accountID: accountID,
-        groupID: resolvedGroupIDForURL,
-        recordID: cleanRecordForURL
-      )
-
-      let notes = Self.buildWeChatMemoNotes(
-        groupName: cleanGroup,
-        summaryText: summaryText,
-        reason: reason,
-        evidenceLines: evidenceLines,
-        deepLinkURL: deepLinkURL
-      )
-
-      let schedule = resolveBridgeSchedule(
-        dueDateISO: dueDateISO,
-        dueTimeHHMM: dueTimeHHMM,
-        duePreset: duePreset,
-        explicitDueDate: explicitDueDate,
-        explicitHasTime: explicitHasTime,
-        explicitHour: explicitHour,
-        explicitMinute: explicitMinute
-      )
-
-      let draft = ReminderDraft(
-        calendarId: resolvedCalendarID,
-        title: finalTitle,
-        notes: notes,
-        urlString: deepLinkURL,
-        dueDate: schedule.dueDate,
-        hasTime: schedule.hasTime,
-        dueTimeHour: schedule.hour,
-        dueTimeMinute: schedule.minute,
-        isUrgent: false,
-        recurrence: .none,
-        earlyReminder: schedule.hasTime ? .m15 : .none,
-        priority: .medium
-      )
-
-      let created = try await withSelfWriteSuppression {
-        try await backend.createReminder(draft)
-      }
-
-      if let existingIdx = indexForReminder(id: created.id) {
-        applyReminderPatch(created, at: existingIdx)
-      } else {
-        reminders.insert(created, at: 0)
-      }
-      if !trimmedRecordID.isEmpty {
-        wechatReminderIDByRecordID[trimmedRecordID] = created.id
-      }
-      selectedReminderId = created.id
-      pushUndoAction(.deleteCreated(id: created.id))
-      showHud("已加入备忘提醒", tag: "EventKit", canUndo: true)
-
-      finishInFlightWeChatCreation(recordID: trimmedRecordID, result: .success(created))
-      return created
-    } catch {
-      finishInFlightWeChatCreation(recordID: trimmedRecordID, result: .failure(error))
-      throw error
-    }
-  }
-
-  private func finishInFlightWeChatCreation(recordID: String, result: Result<ReminderItem, Error>) {
-    guard !recordID.isEmpty else { return }
-    inFlightWeChatRecordIDs.remove(recordID)
-    let waiters = wechatCreationWaiters.removeValue(forKey: recordID) ?? []
-    for waiter in waiters {
-      waiter.resume(with: result)
-    }
-  }
-
-  private func reconcileWeChatLinks(with remMap: [String: ReminderItem], pruneMissing: Bool) {
-    var updated = wechatReminderIDByRecordID
-    if pruneMissing {
-      updated = updated.filter { remMap[$0.value] != nil }
-    }
-    for item in remMap.values {
-      if let parsed = WeChatDeepLinkBuilder.parse(item.urlString), !parsed.recordID.isEmpty {
-        if updated[parsed.recordID] == nil || remMap[updated[parsed.recordID] ?? ""] == nil {
-          updated[parsed.recordID] = item.id
-        }
-      }
-    }
-    if updated != wechatReminderIDByRecordID {
-      wechatReminderIDByRecordID = updated
-    }
-  }
-
-  private func pruneWeChatLinks(deletedReminderIDs: Set<String>) {
-    guard !deletedReminderIDs.isEmpty, !wechatReminderIDByRecordID.isEmpty else { return }
-    let filtered = wechatReminderIDByRecordID.filter { !deletedReminderIDs.contains($0.value) }
-    if filtered != wechatReminderIDByRecordID {
-      wechatReminderIDByRecordID = filtered
-    }
-  }
-
-  private static func normalizedGroupName(_ raw: String) -> String {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? "微信群" : trimmed
-  }
-
-  private static func deriveWeChatMemoTitle(
-    groupName: String,
-    preferredTitle: String?,
-    summaryText: String
-  ) -> String {
-    let prefix = "【\(groupName)】"
-    if let preferred = preferredTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-       !preferred.isEmpty {
-      if preferred.hasPrefix(prefix) {
-        return preferred
-      }
-      return "\(prefix)\(preferred)"
-    }
-
-    let collapsed = summaryText
-      .replacingOccurrences(of: "\r\n", with: "\n")
-      .components(separatedBy: .whitespacesAndNewlines)
-      .filter { !$0.isEmpty }
-      .joined(separator: " ")
-      .trimmingCharacters(in: CharacterSet(charactersIn: "•-*· \t"))
-
-    let terminators = CharacterSet(charactersIn: "。！？；\n!?;")
-    let firstClause = collapsed
-      .components(separatedBy: terminators)
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .first(where: { !$0.isEmpty }) ?? ""
-
-    let coreText: String
-    if firstClause.isEmpty {
-      coreText = "待跟进工作事项"
-    } else if firstClause.count > 42 {
-      coreText = String(firstClause.prefix(42)) + "…"
-    } else {
-      coreText = firstClause
-    }
-
-    if coreText.hasPrefix(prefix) {
-      return coreText
-    }
-    return "\(prefix)\(coreText)"
-  }
-
-  private static func buildWeChatMemoNotes(
-    groupName: String,
-    summaryText: String,
-    reason: String,
-    evidenceLines: [String],
-    deepLinkURL: String
-  ) -> String {
-    let cleanSummary = summaryText.trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-    let formattedEvidence: [String] = evidenceLines
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
-      .prefix(5)
-      .map { line in
-        if line.hasPrefix("•") {
-          return line
-        }
-        return "• \(line)"
-      }
-
-    var sections: [String] = [
-      "【微信工作备忘】\(cleanSummary)",
-      "来源群聊：\(groupName)",
-    ]
-    if !cleanReason.isEmpty {
-      sections.append("相关依据：\(cleanReason)")
-    }
-    if !formattedEvidence.isEmpty {
-      sections.append("关键原文：\n" + formattedEvidence.joined(separator: "\n"))
-    }
-    sections.append("群岛定位：\(deepLinkURL)")
-    return sections.joined(separator: "\n")
-  }
-
   // MARK: - Computed Properties (O(1) Cache Reads)
+
+  var writableCalendars: [ReminderCalendarItem] {
+    if !cachedWritableCalendars.isEmpty || calendars.isEmpty {
+      return cachedWritableCalendars
+    }
+    return calendars.filter(\.allowsModifications)
+  }
 
   var todayBadgeCount: Int {
     cachedSmartCounts[.today] ?? 0
@@ -888,7 +517,7 @@ final class RemindersStore {
   }
 
   var availableSources: [ReminderSourceInfo] {
-    if !cachedAvailableSources.isEmpty {
+    if hasFetchedAvailableSources || !cachedAvailableSources.isEmpty {
       return cachedAvailableSources
     }
     return backend.availableSources()
@@ -953,25 +582,25 @@ final class RemindersStore {
   // MARK: - Debounced Search
 
   func updateSearchQueryDebounced(_ query: String) {
-    lifecycle.searchDebounceTask?.cancel()
     if query.isEmpty {
+      lifecycle.setSearchDebounceTask(nil)
       if searchQuery != "" {
         searchQuery = ""
       }
       return
     }
-    lifecycle.searchDebounceTask = Task { [weak self] in
+    let task = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 120_000_000)
       guard !Task.isCancelled, let self else { return }
       if self.searchQuery != query {
         self.searchQuery = query
       }
     }
+    lifecycle.setSearchDebounceTask(task)
   }
 
   func setSearchQueryImmediately(_ query: String) {
-    lifecycle.searchDebounceTask?.cancel()
-    lifecycle.searchDebounceTask = nil
+    lifecycle.setSearchDebounceTask(nil)
     if searchQuery != query {
       searchQuery = query
     }
@@ -979,7 +608,7 @@ final class RemindersStore {
 
   // MARK: - Batch & Incremental State Builders
 
-  private func performBatchUpdate(_ updates: () -> Void) {
+  func performBatchUpdate(_ updates: () -> Void) {
     let wasBatching = isBatchUpdating
     isBatchUpdating = true
     defer {
@@ -991,18 +620,47 @@ final class RemindersStore {
     updates()
   }
 
+  private func recordRemovedReminderKeys(from oldList: [ReminderItem], to newList: [ReminderItem]) {
+    var newIDs = Set<String>()
+    newIDs.reserveCapacity(newList.count)
+    for item in newList {
+      newIDs.insert(item.id)
+      explicitlyDeletedReminderKeys.remove(item.id)
+      if let ext = item.externalId, !ext.isEmpty {
+        explicitlyDeletedReminderKeys.remove(ext)
+      }
+    }
+
+    var removedIDs = Set<String>()
+    for oldItem in oldList where !newIDs.contains(oldItem.id) {
+      removedIDs.insert(oldItem.id)
+      explicitlyDeletedReminderKeys.insert(oldItem.id)
+      if let ext = oldItem.externalId, !ext.isEmpty {
+        explicitlyDeletedReminderKeys.insert(ext)
+      }
+    }
+    if !removedIDs.isEmpty {
+      pruneWeChatLinks(deletedReminderIDs: removedIDs)
+    }
+  }
+
   private func rebuildDerivedState() {
     let now = nowProvider()
-    let cal = Calendar.current
+    let cal = ReminderItem.gregorianCalendar
     let boundaries = ReminderDateBoundaries(now: now, calendar: cal)
     lastDerivedNow = now
 
     var calMap: [String: ReminderCalendarItem] = [:]
     calMap.reserveCapacity(calendars.count)
+    var writableList: [ReminderCalendarItem] = []
+    writableList.reserveCapacity(calendars.count)
     var order: [String] = []
     var grouped: [String: [ReminderCalendarItem]] = [:]
     for calendarItem in calendars {
       calMap[calendarItem.id] = calendarItem
+      if calendarItem.allowsModifications {
+        writableList.append(calendarItem)
+      }
       if grouped[calendarItem.sourceTitle] == nil {
         order.append(calendarItem.sourceTitle)
         grouped[calendarItem.sourceTitle] = []
@@ -1013,12 +671,18 @@ final class RemindersStore {
     if cachedCalendarById != calMap {
       cachedCalendarById = calMap
     }
+    if cachedWritableCalendars != writableList {
+      cachedWritableCalendars = writableList
+    }
     if !groupedCalendarsEqual(cachedGroupedCalendars, nextGrouped) {
       cachedGroupedCalendars = nextGrouped
     }
 
     var remMap: [String: ReminderItem] = [:]
     remMap.reserveCapacity(reminders.count)
+    var extMap: [String: ReminderItem] = [:]
+    extMap.reserveCapacity(reminders.count)
+    var mailMsgMap: [String: ReminderItem] = [:]
     var indexMap: [String: Int] = [:]
     indexMap.reserveCapacity(reminders.count)
     var displayMap: [String: ReminderRowDisplayInfo] = [:]
@@ -1037,6 +701,14 @@ final class RemindersStore {
     for (index, item) in reminders.enumerated() {
       remMap[item.id] = item
       indexMap[item.id] = index
+      if let ext = item.externalId?.trimmingCharacters(in: .whitespacesAndNewlines), !ext.isEmpty {
+        extMap[ext] = item
+      }
+      if let mailMsgID = MailURLBuilder.extractMessageID(from: item.urlString) {
+        if mailMsgMap[mailMsgID] == nil || (!item.isCompleted && mailMsgMap[mailMsgID]?.isCompleted == true) {
+          mailMsgMap[mailMsgID] = item
+        }
+      }
 
       let overdue = item.isOverdue(using: boundaries)
       let isToday = !item.isCompleted && item.isDueToday(using: boundaries)
@@ -1071,6 +743,8 @@ final class RemindersStore {
     }
 
     cachedReminderIndexById = indexMap
+    cachedReminderByExternalId = extMap
+    cachedMailReminderByMessageID = mailMsgMap
     if cachedReminderById != remMap {
       cachedReminderById = remMap
     }
@@ -1087,23 +761,19 @@ final class RemindersStore {
     reconcileWeChatLinks(with: remMap, pruneMissing: hasFullLoadSucceeded)
     rebuildWatchedIncompleteReminders(boundaries: boundaries, displayMap: displayMap)
     rebuildFilteredBucketsOnly(now: now, boundaries: boundaries)
-    notifyRemindersCatalogOrItemsIfChanged()
+    bumpReconciliationAndNotify()
   }
 
-  private func notifyRemindersCatalogOrItemsIfChanged() {
-    let loaded = hasLoadedRemindersAtLeastOnce
-    if reminders != lastNotifiedReminders || loaded != lastNotifiedLoadedFlag {
-      lastNotifiedReminders = reminders
-      lastNotifiedLoadedFlag = loaded
-      onRemindersCatalogOrItemsChanged?()
-    }
+  private func bumpReconciliationAndNotify() {
+    reconciliationRevision &+= 1
+    onRemindersCatalogOrItemsChanged?()
   }
 
   private func rebuildWatchedIncompleteReminders(
     boundaries precomputedBoundaries: ReminderDateBoundaries? = nil,
     displayMap precomputedDisplayMap: [String: ReminderRowDisplayInfo]? = nil
   ) {
-    let boundaries = precomputedBoundaries ?? ReminderDateBoundaries(now: nowProvider())
+    let boundaries = precomputedBoundaries ?? ReminderDateBoundaries(now: nowProvider(), calendar: ReminderItem.gregorianCalendar)
     let displayMap = precomputedDisplayMap ?? cachedRowDisplayById
     let watched = watchedCalendarIDs
 
@@ -1176,13 +846,13 @@ final class RemindersStore {
     }
   }
 
-  private func applyReminderPatch(_ newItem: ReminderItem, at index: Int) {
+  func applyReminderPatch(_ newItem: ReminderItem, at index: Int) {
     guard index >= 0 && index < reminders.count else { return }
     let oldItem = reminders[index]
     guard oldItem != newItem else { return }
 
     let now = nowProvider()
-    let cal = Calendar.current
+    let cal = ReminderItem.gregorianCalendar
     guard lastDerivedNow != .distantPast, cal.isDate(now, inSameDayAs: lastDerivedNow) else {
       isBatchUpdating = true
       reminders[index] = newItem
@@ -1207,6 +877,28 @@ final class RemindersStore {
 
     cachedReminderById[newItem.id] = newItem
     cachedReminderIndexById[newItem.id] = index
+
+    if let oldExt = oldItem.externalId?.trimmingCharacters(in: .whitespacesAndNewlines), !oldExt.isEmpty {
+      cachedReminderByExternalId.removeValue(forKey: oldExt)
+    }
+    if let newExt = newItem.externalId?.trimmingCharacters(in: .whitespacesAndNewlines), !newExt.isEmpty {
+      cachedReminderByExternalId[newExt] = newItem
+      explicitlyDeletedReminderKeys.remove(newExt)
+    }
+    explicitlyDeletedReminderKeys.remove(newItem.id)
+
+    if let oldMailID = MailURLBuilder.extractMessageID(from: oldItem.urlString),
+       cachedMailReminderByMessageID[oldMailID]?.id == oldItem.id {
+      cachedMailReminderByMessageID.removeValue(forKey: oldMailID)
+    }
+    if let newMailID = MailURLBuilder.extractMessageID(from: newItem.urlString) {
+      cachedMailReminderByMessageID[newMailID] = newItem
+    }
+    if let parsedWeChat = WeChatDeepLinkBuilder.parse(newItem.urlString), !parsedWeChat.recordID.isEmpty {
+      if wechatReminderIDByRecordID[parsedWeChat.recordID] != newItem.id {
+        wechatReminderIDByRecordID[parsedWeChat.recordID] = newItem.id
+      }
+    }
 
     var sCounts = cachedSmartCounts
     var calIncomplete = cachedCalendarIncompleteCounts
@@ -1261,7 +953,10 @@ final class RemindersStore {
     if wasInFiltered || nowMatchesFilter {
       rebuildFilteredBucketsOnly(now: now, boundaries: boundaries)
     }
-    notifyRemindersCatalogOrItemsIfChanged()
+
+    if oldItem.externalId != newItem.externalId || oldItem.urlString != newItem.urlString {
+      bumpReconciliationAndNotify()
+    }
   }
 
   private func adjustCounts(
@@ -1357,7 +1052,7 @@ final class RemindersStore {
 
   private func rebuildFilteredBucketsOnly(now: Date? = nil, boundaries precomputedBoundaries: ReminderDateBoundaries? = nil) {
     let refNow = now ?? nowProvider()
-    let boundaries = precomputedBoundaries ?? ReminderDateBoundaries(now: refNow)
+    let boundaries = precomputedBoundaries ?? ReminderDateBoundaries(now: refNow, calendar: ReminderItem.gregorianCalendar)
     let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     var filtered: [ReminderItem] = []
     filtered.reserveCapacity(reminders.count)
@@ -1457,6 +1152,7 @@ final class RemindersStore {
 
   // MARK: - Lifecycle & Authorization
 
+  /// 轻量刷新未完成徽章 `[今 N | 待 M]`：在用户尚未打开待办全量视图前仅调用 `fetchIncomplete()` 避免拉取海量历史已完成事项。
   func refreshIncompleteBadgeIfAuthorized() async {
     let status = backend.authorizationStatus()
     if authState != status {
@@ -1468,7 +1164,7 @@ final class RemindersStore {
        nowProvider().timeIntervalSince(lastSuccessfulSyncAt) < Self.foregroundRefreshThrottleInterval {
       return
     }
-    await refreshInternal(includeCompleted: true, showToast: false)
+    await refreshInternal(includeCompleted: hasFullLoadSucceeded, showToast: false)
   }
 
   func ensureFullLoadedIfAuthorized() async {
@@ -1533,11 +1229,10 @@ final class RemindersStore {
     await refreshInternal(includeCompleted: true, showToast: showToast)
   }
 
-  private func refreshInternal(includeCompleted: Bool, showToast: Bool) async {
-    if let activeRefreshTask = lifecycle.activeRefreshTask {
-      let activeIncludesCompleted = activeRefreshIncludesCompleted
-      await activeRefreshTask.value
-      if !includeCompleted || activeIncludesCompleted || hasFullLoadSucceeded {
+  func refreshInternal(includeCompleted: Bool, showToast: Bool) async {
+    while let activeEntry = lifecycle.currentRefreshEntry() {
+      await activeEntry.task.value
+      if !includeCompleted || activeEntry.includesCompleted || hasFullLoadSucceeded {
         if showToast && errorBanner == nil {
           showHud("已完成本机提醒事项双向同步", tag: "EventKit")
         }
@@ -1545,6 +1240,7 @@ final class RemindersStore {
       }
     }
 
+    let refreshID = UUID()
     let task = Task { [weak self] in
       guard let self else { return }
       let status = self.backend.authorizationStatus()
@@ -1570,11 +1266,13 @@ final class RemindersStore {
           ? try await self.backend.fetchAll()
           : try await self.backend.fetchIncomplete()
         let sources = await self.backend.fetchAvailableSourcesAsync()
+        self.hasFetchedAvailableSources = true
         if self.cachedAvailableSources != sources {
           self.cachedAvailableSources = sources
         }
 
         let wasFirstLoad = !self.hasIncompleteLoadSucceeded
+        let wasFirstFullLoad = includeCompleted && !self.hasFullLoadSucceeded
         self.hasIncompleteLoadSucceeded = true
         if includeCompleted {
           self.hasFullLoadSucceeded = true
@@ -1585,7 +1283,7 @@ final class RemindersStore {
         let remindersChanged = self.reminders != result.reminders
         let needsWatchedInit = !self.watchedInitialized && !result.calendars.isEmpty
 
-        if calendarsChanged || remindersChanged || needsWatchedInit || wasFirstLoad {
+        if calendarsChanged || remindersChanged || needsWatchedInit || wasFirstLoad || wasFirstFullLoad {
           self.performBatchUpdate {
             if calendarsChanged {
               self.calendars = result.calendars
@@ -1599,7 +1297,11 @@ final class RemindersStore {
         }
 
         if self.quickCalendarId == nil || self.cachedCalendarById[self.quickCalendarId ?? ""] == nil {
-          let nextCalId = self.calendars.first(where: \.isDefault)?.id ?? self.calendars.first?.id
+          let writablePool = self.writableCalendars
+          let nextCalId = writablePool.first(where: \.isDefault)?.id
+            ?? writablePool.first?.id
+            ?? self.calendars.first(where: \.isDefault)?.id
+            ?? self.calendars.first?.id
           if self.quickCalendarId != nextCalId {
             self.quickCalendarId = nextCalId
           }
@@ -1632,10 +1334,15 @@ final class RemindersStore {
         self.errorBanner = "读取本机提醒事项失败：\(error.localizedDescription)"
       }
     }
-    activeRefreshIncludesCompleted = includeCompleted
-    lifecycle.activeRefreshTask = task
+    lifecycle.setRefreshEntry(
+      RemindersLifecycleBag.RefreshEntry(
+        id: refreshID,
+        includesCompleted: includeCompleted,
+        task: task
+      )
+    )
     await task.value
-    lifecycle.activeRefreshTask = nil
+    lifecycle.clearRefreshEntryIfMatching(id: refreshID)
   }
 
   private func startObservingBackendIfNeeded() {
@@ -1662,12 +1369,12 @@ final class RemindersStore {
   }
 
   private func scheduleDebouncedRefresh() {
-    lifecycle.changeDebounceTask?.cancel()
-    lifecycle.changeDebounceTask = Task { [weak self] in
+    let task = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 300_000_000)
       guard !Task.isCancelled, let self else { return }
       await self.refreshInternal(includeCompleted: self.hasFullLoadSucceeded, showToast: false)
     }
+    lifecycle.setChangeDebounceTask(task)
   }
 
   // MARK: - Selection & Triggers
@@ -1676,7 +1383,9 @@ final class RemindersStore {
     if selection != newSelection {
       selection = newSelection
     }
-    if case .list(let calId) = newSelection, quickCalendarId != calId {
+    if case .list(let calId) = newSelection,
+       cachedCalendarById[calId]?.allowsModifications != false,
+       quickCalendarId != calId {
       quickCalendarId = calId
     }
     if let current = selectedReminderId, !cachedFilteredIdSet.contains(current) {
@@ -1756,10 +1465,19 @@ final class RemindersStore {
       return
     }
 
-    let targetCalId = quickCalendarId
-      ?? calendars.first(where: \.isDefault)?.id
-      ?? calendars.first?.id
-      ?? ""
+    let writablePool = writableCalendars
+    let targetCalId: String = {
+      if let qid = quickCalendarId,
+         let qCal = cachedCalendarById[qid],
+         qCal.allowsModifications {
+        return qid
+      }
+      return writablePool.first(where: \.isDefault)?.id
+        ?? writablePool.first?.id
+        ?? calendars.first(where: \.isDefault)?.id
+        ?? calendars.first?.id
+        ?? ""
+    }()
 
     var dueDate = quickDueDate
     var hasTime = quickHasTime
@@ -1820,7 +1538,8 @@ final class RemindersStore {
   func moveReminder(_ reminderID: String, toCalendar calendarID: String) async {
     guard let current = reminder(for: reminderID),
           current.calendarId != calendarID,
-          calendars.contains(where: { $0.id == calendarID }) else {
+          let targetCal = cachedCalendarById[calendarID] ?? calendars.first(where: { $0.id == calendarID }),
+          targetCal.allowsModifications else {
       return
     }
     var updated = current
@@ -1893,7 +1612,7 @@ final class RemindersStore {
     guard let idx = indexForReminder(id: id) else { return }
     let snapshot = reminders[idx]
     var optimistic = snapshot
-    let cal = Calendar.current
+    let cal = ReminderItem.gregorianCalendar
     let tomorrow = cal.date(byAdding: .day, value: 1, to: nowProvider()) ?? nowProvider()
     optimistic.dueDate = cal.startOfDay(for: tomorrow)
     applyReminderPatch(optimistic, at: idx)
@@ -2048,10 +1767,17 @@ final class RemindersStore {
 
   func deleteCalendar(id: String) async {
     guard let cal = cachedCalendarById[id] ?? calendars.first(where: { $0.id == id }) else { return }
-    let deletedReminderIDs = Set(reminders.filter { $0.calendarId == id }.map(\.id))
+    let deletedItems = reminders.filter { $0.calendarId == id }
+    let deletedReminderIDs = Set(deletedItems.map(\.id))
     do {
       try await withSelfWriteSuppression {
         try await backend.deleteCalendar(id: id)
+      }
+      for item in deletedItems {
+        explicitlyDeletedReminderKeys.insert(item.id)
+        if let ext = item.externalId, !ext.isEmpty {
+          explicitlyDeletedReminderKeys.insert(ext)
+        }
       }
       performBatchUpdate {
         calendars.removeAll { $0.id == id }
@@ -2065,7 +1791,11 @@ final class RemindersStore {
           selection = .smart(.today)
         }
         if quickCalendarId == id {
-          quickCalendarId = calendars.first(where: \.isDefault)?.id ?? calendars.first?.id
+          let writablePool = calendars.filter(\.allowsModifications)
+          quickCalendarId = writablePool.first(where: \.isDefault)?.id
+            ?? writablePool.first?.id
+            ?? calendars.first(where: \.isDefault)?.id
+            ?? calendars.first?.id
         }
       }
       if let sel = selectedReminderId, cachedReminderById[sel] == nil {
@@ -2079,14 +1809,14 @@ final class RemindersStore {
 
   // MARK: - Helpers
 
-  private func indexForReminder(id: String) -> Int? {
+  func indexForReminder(id: String) -> Int? {
     if let idx = cachedReminderIndexById[id], idx < reminders.count, reminders[idx].id == id {
       return idx
     }
     return reminders.firstIndex(where: { $0.id == id })
   }
 
-  private func pushUndoAction(_ action: UndoAction) {
+  func pushUndoAction(_ action: UndoAction) {
     undoStack.append(action)
     if undoStack.count > Self.maxUndoDepth {
       undoStack.removeFirst(undoStack.count - Self.maxUndoDepth)
@@ -2111,12 +1841,12 @@ final class RemindersStore {
 
   func showHud(_ message: String, tag: String? = nil, canUndo: Bool = false) {
     hudToast = ReminderHudToast(message: message, tag: tag, canUndo: canUndo)
-    lifecycle.toastDismissTask?.cancel()
-    lifecycle.toastDismissTask = Task { [weak self] in
+    let task = Task { [weak self] in
       try? await Task.sleep(nanoseconds: 3_600_000_000)
       guard !Task.isCancelled else { return }
       self?.hudToast = nil
     }
+    lifecycle.setToastDismissTask(task)
   }
 
   private func matchesSmartView(

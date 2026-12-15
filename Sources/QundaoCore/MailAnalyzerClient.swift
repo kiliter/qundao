@@ -74,6 +74,10 @@ public struct MailAnalyzerClient {
     self.trace = trace
   }
 
+  private var transport: OpenAIResponsesTransport {
+    OpenAIResponsesTransport(key: key, baseURL: baseURL, session: session, trace: trace)
+  }
+
   public var instructions: String {
     let custom = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let effectiveGuidance = custom.isEmpty ? Self.defaultSystemPrompt : custom
@@ -93,10 +97,11 @@ public struct MailAnalyzerClient {
     mail: RawMailMessage,
     model: CatalogModel,
     reasoning: String,
-    now: Date = Date()
+    now: Date = Date(),
+    alreadyCleaned: Bool = false
   ) async throws -> MailAnalysisOutput {
-    let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmedKey.isEmpty else {
+    let clientTransport = transport
+    guard !clientTransport.trimmedKey.isEmpty else {
       throw AppFailure.message("未配置邮件摘要模型密钥，请在连接与模型中检查 API Key")
     }
     if let systemPrompt, systemPrompt.utf8.count > ModelPrompts.maximumBytes {
@@ -110,9 +115,21 @@ public struct MailAnalyzerClient {
     }
 
     let bodyBudget = max(512, min(12_000, availableBudget - 768))
-    let cleanedBody = MailContentCleaner.clean(mail.content, maxUTF8Bytes: bodyBudget)
+    let cleanedBody: String
+    if alreadyCleaned && mail.content.utf8.count <= bodyBudget {
+      cleanedBody = mail.content
+    } else if alreadyCleaned {
+      cleanedBody = UTF8TextLimiter.truncate(
+        mail.content,
+        maxUTF8Bytes: bodyBudget,
+        suffix: MailContentCleaner.truncationSuffix
+      )
+    } else {
+      cleanedBody = MailContentCleaner.clean(mail.content, maxUTF8Bytes: bodyBudget)
+    }
+
     let inputObject: [String: Any] = [
-      "referenceDate": Self.formatReferenceDate(now),
+      "referenceDate": QundaoFormatters.formatMailReferenceDate(now),
       "mail": [
         "accountName": mail.accountName,
         "mailboxName": mail.mailboxName,
@@ -120,131 +137,39 @@ public struct MailAnalyzerClient {
         "senderName": mail.senderName,
         "senderEmail": mail.senderEmail,
         "subject": mail.subject,
-        "receivedAt": Self.formatReferenceDate(mail.receivedAt),
+        "receivedAt": QundaoFormatters.formatMailReferenceDate(mail.receivedAt),
         "content": cleanedBody,
       ],
     ]
     let inputData = try JSONSerialization.data(withJSONObject: inputObject, options: [.sortedKeys])
     let inputText = String(decoding: inputData, as: UTF8.self)
+    let maxOutputTokens = min(model.outputLimit ?? 4096, max(512, min(2048, model.inputBudget / 6)))
 
-    var body: [String: Any] = [
-      "model": model.id,
-      "instructions": promptInstructions,
-      "input": [["role": "user", "content": inputText]],
-      "store": false,
-      "stream": false,
-      "max_output_tokens": min(model.outputLimit ?? 4096, max(512, min(2048, model.inputBudget / 6))),
-    ]
-    let effort = reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !effort.isEmpty, model.reasoningLevels.isEmpty || model.reasoningLevels.contains(effort) {
-      body["reasoning"] = ["effort": effort]
+    return try await clientTransport.postAndDecode(
+      model: model,
+      instructions: promptInstructions,
+      userContent: inputText,
+      reasoning: reasoning,
+      maxOutputTokens: maxOutputTokens,
+      timeout: 120,
+      errorPolicy: .mailSummary,
+      traceStartEvent: "邮件摘要：请求开始",
+      traceSuccessEvent: "邮件摘要：完成",
+      traceFailureEvent: "邮件摘要：失败"
+    ) { responseData in
+      try Self.parseResponse(responseData)
     }
-
-    let endpoint = try SummaryConfiguration(baseURL: baseURL, model: model.id, reasoning: reasoning).responsesEndpoint()
-    var req = URLRequest(url: endpoint)
-    req.httpMethod = "POST"
-    req.timeoutInterval = 120
-    req.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue("qundao/0.5", forHTTPHeaderField: "User-Agent")
-    req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-    let traceID = UUID().uuidString
-    let started = Date()
-    var responseData: Data?
-    var statusCode: Int?
-    trace?(
-      .model(
-        category: .cpa,
-        event: "邮件摘要：请求开始",
-        id: traceID,
-        endpoint: endpoint,
-        request: req.httpBody,
-        started: started,
-        key: trimmedKey
-      )
-    )
-    do {
-      let data = try await execute(req) {
-        responseData = $0
-        statusCode = $1
-      }
-      let result = try Self.parseResponse(data)
-      trace?(
-        .model(
-          category: .cpa,
-          event: "邮件摘要：完成",
-          id: traceID,
-          endpoint: endpoint,
-          request: req.httpBody,
-          response: data,
-          status: statusCode,
-          started: started,
-          key: trimmedKey
-        )
-      )
-      return result
-    } catch {
-      trace?(
-        .model(
-          category: .cpa,
-          event: "邮件摘要：失败",
-          id: traceID,
-          endpoint: endpoint,
-          request: req.httpBody,
-          response: responseData,
-          status: statusCode,
-          started: started,
-          error: error.localizedDescription,
-          key: trimmedKey
-        )
-      )
-      throw error
-    }
-  }
-
-  private func execute(_ req: URLRequest, received: ((Data, Int) -> Void)? = nil) async throws -> Data {
-    let (data, response) = try await session.data(for: req)
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    received?(data, status)
-    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-      let reason: String
-      switch status {
-      case 401, 403: reason = "请在连接与模型中检查密钥和模型权限"
-      case 429: reason = "请求频率或额度受限，请稍后重试"
-      case 500...599: reason = "模型服务暂时不可用，请稍后重试"
-      default: reason = "请检查连接，或在运行日志中查看详情"
-      }
-      throw AppFailure.message("邮件摘要模型请求失败（\(status)）：\(reason)")
-    }
-    return data
   }
 
   public static func parseResponse(_ data: Data) throws -> MailAnalysisOutput {
-    guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      root.string("status") == "completed"
-    else {
-      throw AppFailure.message("邮件摘要模型输出未完成")
-    }
-
-    let output = root["output"] as? [[String: Any]] ?? []
-    var text = output
-      .flatMap { $0["content"] as? [[String: Any]] ?? [] }
-      .filter {
-        let type = $0.string("type")
-        return type == "output_text" || type == "text"
-      }
-      .map { $0.string("text") }
-      .joined()
-    if text.isEmpty {
-      text = root.string("output_text")
-    }
-    text = stripMarkdownCodeFence(text)
+    let text = try OpenAIResponsesTransport.extractCompletedOutputText(
+      from: data,
+      incompleteErrorMessage: "邮件摘要模型输出未完成"
+    )
 
     guard let jsonData = text.data(using: .utf8),
-      let inner = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
-      inner["summary"] != nil || inner["todos"] != nil
-    else {
+          let inner = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+          inner["summary"] != nil || inner["todos"] != nil else {
       throw AppFailure.message("邮件摘要模型输出格式无效")
     }
 
@@ -261,13 +186,11 @@ public struct MailAnalyzerClient {
       let rawDetail = item.string("detail").isEmpty ? item.string("description") : item.string("detail")
       let detail = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
 
-      let rawDate =
-        firstNonEmpty(item, keys: ["dueDateISO", "due_date_iso", "dueDate", "due_date"])
-      let dueDateISO = normalizeISODate(rawDate)
+      let rawDate = firstNonEmpty(item, keys: ["dueDateISO", "due_date_iso", "dueDate", "due_date"])
+      let dueDateISO = QundaoFormatters.normalizeISODate(rawDate)
 
-      let rawTime =
-        firstNonEmpty(item, keys: ["dueTimeHHMM", "due_time_hhmm", "dueTime", "due_time"])
-      let dueTimeHHMM = normalizeTimeHHMM(rawTime)
+      let rawTime = firstNonEmpty(item, keys: ["dueTimeHHMM", "due_time_hhmm", "dueTime", "due_time"])
+      let dueTimeHHMM = QundaoFormatters.normalizeTimeHHMM(rawTime)
 
       let priority = MailExtractedTodo.normalizePriority(item.string("priority"))
       let targetCalendarID = firstNonEmpty(item, keys: ["targetCalendarID", "target_calendar_id"])
@@ -286,12 +209,7 @@ public struct MailAnalyzerClient {
     }
 
     let explicitHasTodo = (inner["hasTodo"] as? Bool) ?? (inner["has_todo"] as? Bool)
-    let hasTodo: Bool
-    if todos.isEmpty {
-      hasTodo = false
-    } else {
-      hasTodo = explicitHasTodo ?? true
-    }
+    let hasTodo = todos.isEmpty ? false : (explicitHasTodo ?? true)
 
     return MailAnalysisOutput(
       category: "",
@@ -299,34 +217,6 @@ public struct MailAnalyzerClient {
       hasTodo: hasTodo,
       todos: todos
     )
-  }
-
-  private static func stripMarkdownCodeFence(_ raw: String) -> String {
-    var text = raw
-      .replacingOccurrences(of: "\r\n", with: "\n")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard text.hasPrefix("```") else { return text }
-
-    var lines = text.components(separatedBy: "\n")
-    if lines.count == 1 {
-      text = String(text.dropFirst(3))
-      if text.lowercased().hasPrefix("json") {
-        text = String(text.dropFirst(4))
-      }
-      if text.hasSuffix("```") {
-        text = String(text.dropLast(3))
-      }
-      return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    lines.removeFirst()
-    while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
-      lines.removeLast()
-    }
-    if let last = lines.last, last.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-      lines.removeLast()
-    }
-    return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private static func firstNonEmpty(_ dict: [String: Any], keys: [String]) -> String? {
@@ -338,34 +228,5 @@ public struct MailAnalyzerClient {
       }
     }
     return nil
-  }
-
-  private static func normalizeISODate(_ raw: String?) -> String? {
-    guard let raw else { return nil }
-    let prefix10 = String(raw.prefix(10))
-    guard prefix10.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else {
-      return nil
-    }
-    return prefix10
-  }
-
-  private static func normalizeTimeHHMM(_ raw: String?) -> String? {
-    guard let raw else { return nil }
-    let prefix5 = String(raw.prefix(5))
-    guard prefix5.range(of: #"^(?:[01]\d|2[0-3]):[0-5]\d$"#, options: .regularExpression) != nil else {
-      if raw.range(of: #"^\d:[0-5]\d$"#, options: .regularExpression) != nil {
-        return "0" + raw
-      }
-      return nil
-    }
-    return prefix5
-  }
-
-  private static func formatReferenceDate(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = .current
-    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss EEEE ZZZZZ"
-    return formatter.string(from: date)
   }
 }

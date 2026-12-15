@@ -48,4 +48,18 @@ public enum MailURLBuilder {
     let normalized = normalizeMessageID(decoded)
     return normalized.isEmpty ? nil : normalized
   }
+
+  /// 将任意 `message://` 字符串标准化为系统可识别的编码 `URL`（处理未编码的 `<`、`>`、空格、`?`、`#` 等字符）。
+  public static func parseOrNormalizeMailURL(_ rawURLString: String) -> URL? {
+    let trimmed = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isMailDeepLink(trimmed) else { return nil }
+    if let direct = URL(string: trimmed), direct.scheme != nil {
+      return direct
+    }
+    if let extracted = extractMessageID(from: trimmed) {
+      return buildURL(messageID: extracted)
+    }
+    let rawPayload = normalizeMessageID(String(trimmed.dropFirst("message://".count)))
+    return buildURL(messageID: rawPayload)
+  }
 }

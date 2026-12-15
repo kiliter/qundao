@@ -1,3 +1,4 @@
+import AppKit
 import QundaoCore
 import SwiftUI
 
@@ -9,8 +10,8 @@ struct ContentView: View {
       HStack(spacing: 0) {
         MainSidebar()
         VStack(spacing: 0) {
-          if let error = store.error { errorBanner(error) }
-          PageHost(page: store.page).frame(maxWidth: .infinity, maxHeight: .infinity)
+          MainErrorBannerHost()
+          ActivePageHost().frame(maxWidth: .infinity, maxHeight: .infinity)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       StatusFooter()
@@ -20,17 +21,58 @@ struct ContentView: View {
     .buttonStyle(P5ButtonStyle()).preferredColorScheme(.light)
     .overlay(alignment: .topTrailing) { MainAttentionArrival().padding(.top, 48).padding(.trailing, 24) }
     .ignoresSafeArea(.container, edges: .top)
-    .sheet(item: Bindable(store).detail) { AttentionDetail(item: $0).environment(store) }
+    .modifier(AttentionDetailSheetModifier())
   }
-  private func errorBanner(_ error: String) -> some View {
-    HStack(alignment: .center, spacing: 10) {
-      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-      Text(error).font(.caption).lineLimit(2).help(error)
-      Spacer(minLength: 4)
-      Button("查看日志") { store.page = .logs }.buttonStyle(.borderless).font(.caption)
-      Button { store.error = nil } label: { Image(systemName: "xmark") }
-        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("关闭提示")
-    }.padding(.horizontal, 18).padding(.vertical, 10).background(.orange.opacity(0.06))
+}
+
+/// 独立订阅 `store.error` 的 P5 黄黑警戒横幅，错误状态变化不触发全窗口树重绘。
+private struct MainErrorBannerHost: View {
+  @Environment(AppStore.self) private var store
+  var body: some View {
+    if let error = store.error {
+      P5HazardBanner(tag: "运行提示", message: error) {
+        Button {
+          store.page = .logs
+        } label: {
+          Text("查看日志")
+            .font(.system(size: 10.5, weight: .black))
+            .foregroundStyle(P5.ink)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(P5.warn, in: P5Slant(slant: 0.06))
+        }
+        .buttonStyle(.plain)
+
+        Button {
+          store.error = nil
+        } label: {
+          Image(systemName: "xmark")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.white.opacity(0.75))
+            .frame(width: 22, height: 22)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关闭提示")
+      }
+    }
+  }
+}
+
+/// 独立订阅 `store.page`，切页时仅驱动 `PageHost` 挂卸页面宿主。
+private struct ActivePageHost: View {
+  @Environment(AppStore.self) private var store
+  var body: some View {
+    PageHost(page: store.page)
+  }
+}
+
+/// 独立订阅 `store.detail`，弹窗开关不牵连主窗口框架重算。
+private struct AttentionDetailSheetModifier: ViewModifier {
+  @Environment(AppStore.self) private var store
+  func body(content: Content) -> some View {
+    content.sheet(item: Bindable(store).detail) { item in
+      AttentionDetail(item: item).environment(store)
+    }
   }
 }
 
@@ -48,16 +90,24 @@ final class PageContainerView: NSView {
   private let store: AppStore
   private var hosts: [Page: NSView] = [:]
   private var current: Page?
+  private var prewarmTask: Task<Void, Never>?
   /// 让各页面知道自己是否可见：隐藏页面暂停实时任务，重新显示时刷新输入框。
   @MainActor @Observable final class Visibility { var active: Page? }
   private let visibility = Visibility()
+
   init(store: AppStore) {
     self.store = store
     super.init(frame: .zero)
     wantsLayer = true
     clipsToBounds = true
   }
+
   required init?(coder: NSCoder) { fatalError("不使用归档初始化") }
+
+  deinit {
+    prewarmTask?.cancel()
+  }
+
   @MainActor func show(_ page: Page) {
     guard page != current else { return }
     let first = current == nil
@@ -65,6 +115,7 @@ final class PageContainerView: NSView {
     guard let host = hosts[page] else { return }
     if host.frame != bounds { host.frame = bounds }
     host.isHidden = false
+    host.alphaValue = 1
     if host.superview !== self { addSubview(host) }
     // 隐藏页面从窗口卸下（对象与 SwiftUI 状态保留）：仍挂在窗口里的宿主会随日志刷新、状态变化
     // 参与每帧排版与渲染，真实触控板滚动时与当前页抢主线程。重新挂回不重建视图树。
@@ -73,21 +124,31 @@ final class PageContainerView: NSView {
     visibility.active = page
     if first { prewarm() } else { PerfProbe.pageSwitch(to: page.rawValue) }
   }
+
   /// 首屏显示后，空闲时逐个预建其余页面（每次一个，间隔让出主线程）：临时挂到最底层完成首次排版与渲染，再卸下。
   @MainActor private func prewarm() {
-    Task { @MainActor [weak self] in
+    prewarmTask?.cancel()
+    prewarmTask = Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 1_500_000_000)
       for page in Page.allCases {
-        guard let self else { return }
+        guard !Task.isCancelled, let self else { return }
         guard self.hosts[page] == nil else { continue }
         self.makeHost(page)
-        if let host = self.hosts[page] {
+        if let host = self.hosts[page], self.current != page {
+          let targetBounds = self.bounds.width > 1 && self.bounds.height > 1
+            ? self.bounds
+            : NSRect(x: 0, y: 0, width: 740, height: 550)
           host.alphaValue = 0
-          host.frame = self.bounds
+          host.frame = targetBounds
           self.addSubview(host, positioned: .below, relativeTo: nil)
           host.layoutSubtreeIfNeeded()
           host.displayIfNeeded()
           try? await Task.sleep(nanoseconds: 50_000_000)
+          guard !Task.isCancelled else {
+            host.alphaValue = 1
+            if self.current != page { host.removeFromSuperview() }
+            return
+          }
           host.alphaValue = 1
           if self.current != page { host.removeFromSuperview() }
         }
@@ -95,10 +156,12 @@ final class PageContainerView: NSView {
       }
     }
   }
+
   override func layout() {
     super.layout()
     if let current, let host = hosts[current], host.frame != bounds { host.frame = bounds }
   }
+
   @MainActor private func makeHost(_ page: Page) {
     if hosts[page] == nil {
       let root = AnyView(PageRoot(page: page, visibility: visibility).environment(store).tint(P5.red)
@@ -182,85 +245,141 @@ extension EnvironmentValues {
   }
 }
 
-struct AttentionCard: View {
-  @Environment(AppStore.self) var store
-  let item: Attention
-  var compact = false
-  var body: some View {
-    P5PaperCard {
-      HStack {
-        Label(item.groupName, systemImage: "person.2.fill").font(.caption).lineLimit(1)
-        Spacer()
-        Text(item.message.date, style: .time).font(.caption2).foregroundStyle(.secondary)
-      }
-      if !compact {
-        HStack {
-          Text(item.title).font(.headline)
-          Spacer()
-          Text(item.definite ? "直接命中" : "AI 判断").font(.caption2).foregroundStyle(P5.red)
-        }
-      }
-      Text("\(item.message.sender)：\(item.message.text)").font(compact ? .caption : .callout)
-        .lineLimit(compact ? 3 : 5).textSelection(.enabled)
-      Text(item.reason).font(.caption2).foregroundStyle(.secondary).lineLimit(compact ? 2 : nil)
-      HStack {
-        Button("查看原文") { store.detail = item }
-        WeChatMemoActionButton(seed: store.memoSeed(for: item), compact: true)
-        if item.status == "pending" {
-          Button("已处理") { store.resolve(item) }
-          Button("稍后 15 分钟") { store.snooze(item) }
-        } else {
-          Text(item.status == "done" ? "已处理" : "稍后提醒").foregroundStyle(.secondary)
-        }
-      }.buttonStyle(P5ButtonStyle()).controlSize(.small)
-    }
-  }
-}
+/// 系统通知点击唤起的关注原文弹窗：对齐 `SourceTranscriptSheet` 统一阅读视觉与账号隔离，
+/// 按修订号单次合并已保存摘要证据与附近消息缓存，避免在 `body` 每次重绘时全表扫描。
 struct AttentionDetail: View {
   @Environment(AppStore.self) var store
   @Environment(\.dismiss) var dismiss
   let item: Attention
+
+  @State private var transcriptMessages: [Message] = []
+  @State private var lastRevisionKey = ""
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 20) {
-      HStack {
-        Text(item.groupName).font(.title2.bold())
+    let revKey = "\(item.id)|\(store.messagesRevision)|\(store.digestsRevision)"
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(item.groupName).font(P5.heavy(20))
+          Text("\(item.title) · \(transcriptMessages.count) 条上下文原文")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
         Spacer()
-        Button("关闭") { dismiss() }
+        Button("前往关注流") {
+          store.page = .attention
+          store.attentionGroupID = item.message.groupID
+          dismiss()
+        }
+        .buttonStyle(P5ButtonStyle(compact: true))
+        Button("关闭", systemImage: "xmark") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+          .buttonStyle(P5ButtonStyle(compact: true))
       }
-      let context = store.cachedMessages.filter {
-        $0.accountID == item.message.accountID && $0.groupID == item.message.groupID
-          && abs($0.timestamp - item.message.timestamp) < 300000
-      }
-      let messages = context.contains(where: { $0.key == item.message.key }) ? context : context + [item.message]
+      .padding(22)
+      .background(P5.mainPaper)
+
+      Rectangle().fill(P5.ink).frame(height: 2)
+
       ChatTranscript(
-        messages: messages.sorted { $0.timestamp < $1.timestamp },
+        messages: transcriptMessages,
         selfID: store.activeAccount?.subjectID ?? "",
         highlightedID: item.message.id,
         groupName: item.groupName,
         onBeforeInspect: { dismiss() }
       )
-      Text(item.reason).font(.caption).foregroundStyle(.secondary)
-      HStack {
-        Button("标记已处理") {
+
+      if !item.reason.isEmpty {
+        HStack(spacing: 6) {
+          Image(systemName: "link").foregroundStyle(P5.red)
+          Text(item.reason).lineLimit(2).help(item.reason)
+          Spacer(minLength: 0)
+        }
+        .font(.caption)
+        .foregroundStyle(P5.secondary)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(P5.paper)
+      }
+
+      Divider()
+
+      HStack(spacing: 10) {
+        Button("已阅", systemImage: "checkmark") {
           store.resolve(item)
           dismiss()
-        }.buttonStyle(P5ButtonStyle(kind: .primary))
+        }
+        .buttonStyle(P5ButtonStyle(kind: .primary, compact: true))
+        .help("仅标记群岛内容已阅，不改变微信未读")
+
         WeChatMemoActionButton(
           seed: store.memoSeed(for: item),
-          compact: false,
+          compact: true,
           onBeforeInspect: { dismiss() }
         )
+
         Button("稍后提醒") {
           store.snooze(item)
           dismiss()
         }
+        .buttonStyle(P5ButtonStyle(compact: true))
+
         Button("复制原文") {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(item.message.text, forType: .string)
+          P5Clipboard.copy(item.message.text)
         }
+        .buttonStyle(P5ButtonStyle(compact: true))
+
+        Spacer(minLength: 4)
+
+        Label("已阅仅在群岛生效", systemImage: "checkmark.shield")
+          .font(.caption2)
+          .foregroundStyle(P5.secondary)
       }
-    }.padding(24).frame(width: 620, height: 550).background(P5.mainPaper)
-      .tint(P5.red).foregroundStyle(P5.ink).preferredColorScheme(.light)
+      .padding(.horizontal, 20)
+      .padding(.vertical, 13)
+      .background(P5.mainPaper)
+    }
+    .frame(width: 640, height: 560)
+    .background(P5.mainPaper)
+    .tint(P5.red)
+    .foregroundStyle(P5.ink)
+    .preferredColorScheme(.light)
+    .onAppear {
+      rebuildTranscriptIfNeeded(revKey: revKey)
+    }
+    .onChange(of: revKey) { _, newKey in
+      rebuildTranscriptIfNeeded(revKey: newKey)
+    }
+    .onChange(of: store.preferences.accountID) { _, newAccount in
+      if newAccount != item.message.accountID {
+        store.detail = nil
+        dismiss()
+      }
+    }
+  }
+
+  private func rebuildTranscriptIfNeeded(revKey: String) {
+    guard revKey != lastRevisionKey else { return }
+    lastRevisionKey = revKey
+
+    var byKey: [String: Message] = [item.message.key: item.message]
+    for msg in store.cachedMessages
+    where msg.accountID == item.message.accountID
+      && msg.groupID == item.message.groupID
+      && abs(msg.timestamp - item.message.timestamp) < 300_000
+    {
+      byKey[msg.key] = msg
+    }
+    for digest in store.digests
+    where digest.accountID == item.message.accountID
+      && digest.groupID == item.message.groupID
+      && digest.evidence.contains(where: { $0.id == item.message.id })
+    {
+      for msg in digest.evidence {
+        byKey[msg.key] = msg
+      }
+    }
+    transcriptMessages = byKey.values.sorted { $0.timestamp < $1.timestamp }
   }
 }
 
@@ -268,6 +387,7 @@ struct AttentionDetail: View {
 /// SwiftUI ScrollView 每滚动一帧都会通知视图图更新，整页重新排版、测量文字，惯性滚动时掉帧；
 /// 这里滚动只移动 clip view，文档视图尺寸不变，SwiftUI 不参与。宽度变化时内容重排并回报新高度。
 final class SettingsScrollView: NSScrollView {
+  private static let paperNSColor = NSColor(srgbRed: 0.953, green: 0.945, blue: 0.922, alpha: 1)
   private final class HeightSink { weak var target: SettingsScrollView? }
   private let document: NSHostingView<AnyView>
   private var contentHeight: CGFloat = 0
@@ -291,11 +411,13 @@ final class SettingsScrollView: NSScrollView {
     document.translatesAutoresizingMaskIntoConstraints = true
     super.init(frame: .zero)
     sink.target = self
-    drawsBackground = false
+    drawsBackground = true
+    backgroundColor = Self.paperNSColor
     borderType = .noBorder
     hasVerticalScroller = true
     autohidesScrollers = true
-    contentView.drawsBackground = false
+    contentView.drawsBackground = true
+    contentView.backgroundColor = Self.paperNSColor
     documentView = document
   }
   required init?(coder: NSCoder) { fatalError("不使用归档初始化") }

@@ -15,9 +15,15 @@ struct StartupSettings: View {
 
   var body: some View {
     P5SectionTitle("启动与 Dock")
-    Toggle("开机自启", isOn: Binding(get: { loginItem.requested }, set: { enabled in
-      Task { await loginItem.setEnabled(enabled) }
-    })).disabled(loginItem.changing)
+    Toggle(
+      "开机自启",
+      isOn: Binding(
+        get: { loginItem.requested },
+        set: { enabled in Task { await loginItem.setEnabled(enabled) } }
+      )
+    )
+    .disabled(loginItem.changing)
+
     Text("登录 Mac 时自动打开群岛。").font(.caption).foregroundStyle(.secondary)
     if loginItem.needsApproval {
       Text("尚未生效：请在系统设置的登录项中允许群岛。")
@@ -25,7 +31,7 @@ struct StartupSettings: View {
       Button("打开系统登录项设置") { SMAppService.openSystemSettingsLoginItems() }
     }
     if let error = loginItem.error {
-      Text(error).font(.caption).foregroundStyle(P5.red).textSelection(.enabled)
+      P5StatusNotice(text: error, isError: true)
     }
 
     VStack(alignment: .leading, spacing: 8) {
@@ -33,36 +39,12 @@ struct StartupSettings: View {
         .font(.system(size: 12.5, weight: .heavy))
         .foregroundStyle(P5.ink)
 
-      HStack(spacing: 6) {
-        ForEach(DockVisibilityMode.allCases) { mode in
-          let selected = currentDockMode == mode
-          Button {
-            applyDockMode(mode)
-          } label: {
-            Text(mode.displayTitle)
-              .font(.system(size: 11.5, weight: selected ? .heavy : .semibold))
-              .lineLimit(1)
-              .padding(.horizontal, 11)
-              .padding(.vertical, 7)
-              .frame(maxWidth: .infinity)
-              .foregroundStyle(selected ? Color.white : P5.ink)
-              .background {
-                if selected {
-                  ZStack {
-                    P5Slant(slant: 0.035).fill(P5.red).offset(x: 2.5, y: 2.5)
-                    P5Slant(slant: 0.035).fill(P5.ink)
-                  }
-                } else {
-                  P5Slant(slant: 0.035).fill(Color.white)
-                }
-              }
-              .overlay(P5Slant(slant: 0.035).stroke(P5.ink, lineWidth: 1.2))
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityAddTraits(selected ? .isSelected : [])
-        }
-      }
+      P5SegmentedOptionRow(
+        options: Array(DockVisibilityMode.allCases),
+        selected: currentDockMode,
+        title: \.displayTitle,
+        onSelect: applyDockMode
+      )
 
       Text(currentDockMode.detailDescription)
         .font(.caption)
@@ -70,19 +52,19 @@ struct StartupSettings: View {
         .fixedSize(horizontal: false, vertical: true)
 
       if let dockError {
-        Text(dockError).font(.caption).foregroundStyle(P5.red)
+        P5StatusNotice(text: dockError, isError: true)
       }
     }
     .padding(.vertical, 2)
 
-    Toggle("下次打开应用时自动恢复监听", isOn: Binding(
-      get: { store.preferences.autoStart }, set: { value in store.update { $0.autoStart = value } }))
+    Toggle("下次打开应用时自动恢复监听", isOn: store.preferenceBinding(\.autoStart))
     Text("恢复监听会按已选账号和规则工作，不修改微信的已读状态。")
       .font(.caption).foregroundStyle(.secondary)
-      // 独立页面宿主会被缓存，重新选中或从系统设置返回时都要读取系统最新状态。
+      // 独立页面宿主会被缓存，仅在当前可见或重新选中时读取系统最新登录项状态。
       .onAppear { loginItem.refresh() }
       .onChange(of: pageActive) { _, active in if active { loginItem.refresh() } }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+        guard pageActive else { return }
         loginItem.refresh()
       }
   }

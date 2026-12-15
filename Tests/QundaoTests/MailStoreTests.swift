@@ -18,11 +18,11 @@ final class MailStoreTests: XCTestCase {
     testDefaults = UserDefaults(suiteName: suiteName)!
     testDefaults.removePersistentDomain(forName: suiteName)
 
-    MailStoreMockURLProtocol.reset()
+    AppTestURLProtocol.reset()
   }
 
   override func tearDownWithError() throws {
-    MailStoreMockURLProtocol.reset()
+    AppTestURLProtocol.reset()
     if let suiteName {
       testDefaults?.removePersistentDomain(forName: suiteName)
     }
@@ -33,20 +33,18 @@ final class MailStoreTests: XCTestCase {
   }
 
   private func makeMockURLSession() -> URLSession {
-    let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [MailStoreMockURLProtocol.self]
-    return URLSession(configuration: config)
+    AppTestURLProtocol.makeSession()
   }
 
   @MainActor
   private func makeFixture(
-    source: MailStoreMockSource,
+    source: TestMockMailSource,
     apiKey: String = "synthetic-test-cpa-key"
   ) -> (
     mailStore: MailStore,
     persistence: MailPersistence,
     remindersStore: RemindersStore,
-    remindersBackend: MailStoreMockRemindersBackend,
+    remindersBackend: TestMockRemindersBackend,
     openedURLsBox: MailOpenedURLsBox
   ) {
     let persistence = MailPersistence(directory: tempDir)
@@ -73,7 +71,7 @@ final class MailStoreTests: XCTestCase {
       }
     )
 
-    let remindersBackend = MailStoreMockRemindersBackend()
+    let remindersBackend = TestMockRemindersBackend.withDefaultMailCalendar()
     let remindersStore = RemindersStore(
       backend: remindersBackend,
       defaults: testDefaults,
@@ -89,7 +87,7 @@ final class MailStoreTests: XCTestCase {
 
   @MainActor
   func testActiveProbeEmitsNotRunningAndPermissionDeniedAndClearsOnLaunchReconnect() async throws {
-    let source = MailStoreMockSource(isRunning: false)
+    let source = TestMockMailSource(isRunning: false, simulateLaunchStartsMail: false)
     source.headers = [
       MailHeaderItem(
         messageID: "20261210.194201.budget@corp.example.com",
@@ -102,8 +100,8 @@ final class MailStoreTests: XCTestCase {
       )
     ]
 
-    MailStoreMockURLProtocol.responder = { _ in
-      MailStoreMockURLProtocol.pureSummaryResponseJSON(
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
         summary: "财务已完成 Q1 预算初稿，请核对第 3 页额度并回复邮件。",
         todos: [
           [
@@ -152,7 +150,7 @@ final class MailStoreTests: XCTestCase {
 
   @MainActor
   func testRealtimePureSummaryPushesToNotchWhileInDeferredLifecycleAndDeduplicates() async throws {
-    let source = MailStoreMockSource(isRunning: true)
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
     let now = Date()
     let budgetID = "20261210.194201.budget@corp.example.com"
     let digestID = "20261210.140000.newsletter@devweekly.example.com"
@@ -178,9 +176,9 @@ final class MailStoreTests: XCTestCase {
       ),
     ]
 
-    MailStoreMockURLProtocol.responder = { requestBody in
+    AppTestURLProtocol.setBodyStringResponder { requestBody in
       if requestBody.contains(budgetID) {
-        return MailStoreMockURLProtocol.pureSummaryResponseJSON(
+        return try AppTestURLProtocol.pureSummaryResponseJSON(
           summary: "财务已完成 Q1 预算初稿，请核对第 3 页推理额度并回复确认。",
           todos: [
             [
@@ -191,7 +189,7 @@ final class MailStoreTests: XCTestCase {
           ]
         )
       } else {
-        return MailStoreMockURLProtocol.pureSummaryResponseJSON(
+        return try AppTestURLProtocol.pureSummaryResponseJSON(
           summary: "技术周刊汇总了本周 Swift 并发与 macOS 视图布局优化文章。",
           todos: []
         )
@@ -204,7 +202,7 @@ final class MailStoreTests: XCTestCase {
 
     await mailStore.pollOnce()
 
-    XCTAssertEqual(MailStoreMockURLProtocol.requestCount, 2)
+    XCTAssertEqual(AppTestURLProtocol.requestCount, 2)
     XCTAssertEqual(notchTriggerCount, 1)
     XCTAssertEqual(mailStore.records.count, 2)
     // V2: 纯摘要无分类（category 为空），新到邮件在刘海展示同时应用内状态即为 .deferred（暂不处理）
@@ -221,7 +219,7 @@ final class MailStoreTests: XCTestCase {
 
     // 二次轮询与重载按 Message-ID 严格去重（0 重复调用 LLM）
     await mailStore.pollOnce()
-    XCTAssertEqual(MailStoreMockURLProtocol.requestCount, 2)
+    XCTAssertEqual(AppTestURLProtocol.requestCount, 2)
 
     let reloadedStore = MailStore(
       persistence: persistence,
@@ -234,12 +232,12 @@ final class MailStoreTests: XCTestCase {
     XCTAssertEqual(reloadedStore.records.count, 2)
     XCTAssertEqual(reloadedStore.notchMails.count, 2)
     await reloadedStore.pollOnce()
-    XCTAssertEqual(MailStoreMockURLProtocol.requestCount, 2)
+    XCTAssertEqual(AppTestURLProtocol.requestCount, 2)
   }
 
   @MainActor
   func testScanRecentDaysStashesPureSummariesIntoDeferredWithoutFloodingNotch() async throws {
-    let source = MailStoreMockSource(isRunning: true)
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
     let now = Date()
     source.headers = [
       MailHeaderItem(
@@ -262,8 +260,8 @@ final class MailStoreTests: XCTestCase {
       ),
     ]
 
-    MailStoreMockURLProtocol.responder = { _ in
-      MailStoreMockURLProtocol.pureSummaryResponseJSON(
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
         summary: "历史邮件纯内容摘要，供用户在邮件待办页按需转入提醒事项。",
         todos: [
           [
@@ -291,7 +289,7 @@ final class MailStoreTests: XCTestCase {
 
   @MainActor
   func testDefaultTodayReminderCreationPresetsAndStrictThreeStateInvariants() async throws {
-    let source = MailStoreMockSource(isRunning: true)
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
     let now = Date()
     let firstMsgID = "20261210.194201.budget@corp.example.com"
     let secondMsgID = "20261210.181533.sec-audit@sec.example.com"
@@ -318,8 +316,8 @@ final class MailStoreTests: XCTestCase {
     ]
 
     // LLM 返回明确 dueDateISO + dueTimeHHMM 时，默认添加待办应自动采用该推断时间；显式传 .today 才覆盖为今天。
-    MailStoreMockURLProtocol.responder = { _ in
-      MailStoreMockURLProtocol.pureSummaryResponseJSON(
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
         summary: "请核对明细并邮件回复确认。",
         todos: [
           [
@@ -426,7 +424,7 @@ final class MailStoreTests: XCTestCase {
 
   @MainActor
   func testManualTodoEditingZeroTodoFallbackAndPassiveMissingKeyHandling() async throws {
-    let source = MailStoreMockSource(isRunning: true)
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
     let msgID = "20261210.201500.notice@corp.example.com"
     source.headers = [
       MailHeaderItem(
@@ -442,12 +440,12 @@ final class MailStoreTests: XCTestCase {
 
     let (noKeyStore, _, _, _, _) = makeFixture(source: source, apiKey: "   ")
     await noKeyStore.pollOnce()
-    XCTAssertEqual(MailStoreMockURLProtocol.requestCount, 0)
+    XCTAssertEqual(AppTestURLProtocol.requestCount, 0)
     XCTAssertNotNil(noKeyStore.lastError)
     XCTAssertTrue(noKeyStore.records.isEmpty)
 
-    MailStoreMockURLProtocol.responder = { _ in
-      MailStoreMockURLProtocol.pureSummaryResponseJSON(
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
         summary: "请各部门核对名下办公显示器与测试机资产编号。",
         todos: []
       )
@@ -487,7 +485,7 @@ final class MailStoreTests: XCTestCase {
 
   @MainActor
   func testDoubleClickAddMailToRemindersIsReentrancySafeAndCreatesSingleReminder() async throws {
-    let source = MailStoreMockSource(isRunning: true)
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
     source.headers = [
       MailHeaderItem(
         messageID: "20261210.210500.doubleclick@corp.example.com",
@@ -500,8 +498,8 @@ final class MailStoreTests: XCTestCase {
       )
     ]
 
-    MailStoreMockURLProtocol.responder = { _ in
-      MailStoreMockURLProtocol.pureSummaryResponseJSON(
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
         summary: "测试快速连续点击添加提醒不产生重复记录。",
         todos: [
           [
@@ -528,7 +526,7 @@ final class MailStoreTests: XCTestCase {
 
   @MainActor
   func testScanRecentDaysWaitsForInFlightPollOnceWithoutDuplicateLLMOrNotchVisibilityOverwrite() async throws {
-    let source = MailStoreMockSource(isRunning: true)
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
     source.contentFetchDelayNanoseconds = 40_000_000
     let now = Date()
     let recentID = "20261210.210800.live@corp.example.com"
@@ -555,8 +553,8 @@ final class MailStoreTests: XCTestCase {
       ),
     ]
 
-    MailStoreMockURLProtocol.responder = { _ in
-      MailStoreMockURLProtocol.pureSummaryResponseJSON(
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
         summary: "需要跟进处理。",
         todos: [
           [
@@ -569,301 +567,175 @@ final class MailStoreTests: XCTestCase {
     }
 
     let (mailStore, _, _, _, _) = makeFixture(source: source)
+    let firstFetchEntered = expectation(description: "pollOnce 已进入正文拉取阶段")
+    firstFetchEntered.assertForOverFulfill = false
+    source.onFetchContentStarted = { _ in
+      firstFetchEntered.fulfill()
+    }
     let pollTask = Task { @MainActor in
       await mailStore.pollOnce()
     }
-    try await Task.sleep(nanoseconds: 12_000_000)
+    await fulfillment(of: [firstFetchEntered], timeout: 2.0)
 
     await mailStore.scanRecentDays(7)
     await pollTask.value
 
-    XCTAssertEqual(MailStoreMockURLProtocol.requestCount, 2, "重叠的轮询与近 7 天扫描对同一邮件不得重复请求 LLM")
+    XCTAssertEqual(AppTestURLProtocol.requestCount, 2, "重叠的轮询与近 7 天扫描对同一邮件不得重复请求 LLM")
     let recentRecord = try XCTUnwrap(mailStore.records.first(where: { $0.messageID == recentID }))
     let historicalRecord = try XCTUnwrap(mailStore.records.first(where: { $0.messageID == historicalID }))
     XCTAssertTrue(recentRecord.isVisibleInNotch, "实时轮询新邮件的刘海展示状态不得被随后扫描覆盖")
     XCTAssertFalse(historicalRecord.isVisibleInNotch)
     XCTAssertEqual(historicalRecord.lifecycleState, .deferred)
   }
-}
 
-// MARK: - Test Doubles
+  @MainActor
+  func testUndoDeletedMailReminderReclaimsOrphanByMessageURLAndPreventsThreeStateSplit() async throws {
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
+    let msgID = "20261215.093000.undo-reclaim@corp.example.com"
+    source.headers = [
+      MailHeaderItem(
+        messageID: "<\(msgID)>",
+        accountName: "工作邮箱",
+        mailboxName: "INBOX",
+        senderName: "法务王工",
+        senderEmail: "legal@corp.example.com",
+        subject: "补充协议盖章确认",
+        receivedAt: Date()
+      )
+    ]
+
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
+        summary: "请核对补充协议盖章页并在下班前确认。",
+        todos: [
+          [
+            "title": "核对补充协议盖章页",
+            "detail": "确认骑缝章完整",
+            "priority": "high",
+          ]
+        ]
+      )
+    }
+
+    let (mailStore, persistence, remindersStore, _, _) = makeFixture(source: source)
+    // 挂接与 AppStore 一致的实时对账回调
+    remindersStore.onRemindersCatalogOrItemsChanged = { [weak mailStore, weak remindersStore] in
+      guard let mailStore, let remindersStore else { return }
+      mailStore.reconcileWithReminders(remindersStore)
+    }
+    await remindersStore.refresh(showToast: false)
+    await mailStore.pollOnce()
+
+    let initialMail = try XCTUnwrap(mailStore.records.first)
+    XCTAssertEqual(initialMail.lifecycleState, .deferred)
+
+    // 1. 添加到提醒事项 -> 进入 .added
+    await mailStore.addMailToReminders(mailID: initialMail.id, remindersStore: remindersStore)
+    let firstReminder = try XCTUnwrap(remindersStore.reminders.first)
+    let originalID = firstReminder.id
+    let originalExternalID = firstReminder.externalId
+    XCTAssertEqual(mailStore.records.first?.lifecycleState, .added)
+    XCTAssertEqual(mailStore.addedMails.count, 1)
+
+    // 2. 在待办页删除该提醒 -> 自动对账退回 .deferred（暂不处理），且不弹回刘海
+    await remindersStore.deleteReminder(originalID)
+    let afterDeleteMail = try XCTUnwrap(mailStore.records.first)
+    XCTAssertEqual(afterDeleteMail.lifecycleState, .deferred, "删除关联提醒后应退回暂不处理")
+    XCTAssertFalse(afterDeleteMail.isVisibleInNotch, "退回暂不处理不得重新弹回刘海")
+    XCTAssertTrue(afterDeleteMail.todos.allSatisfy { $0.addedReminderID == nil })
+
+    // 3. 用户点击「撤销」删除 -> RemindersStore 重建了一条全新 id / externalId、但携带原 message:// URL 的提醒
+    await remindersStore.undoLastAction()
+    let recreatedReminder = try XCTUnwrap(remindersStore.reminders.first)
+    XCTAssertNotEqual(recreatedReminder.id, originalID)
+    XCTAssertNotEqual(recreatedReminder.externalId, originalExternalID)
+    XCTAssertEqual(recreatedReminder.urlString, initialMail.messageURLString)
+
+    // 验证对账通过 message:// URL 自动反向认领，恢复 .added 三态一致性！
+    let afterUndoMail = try XCTUnwrap(mailStore.records.first)
+    XCTAssertEqual(
+      afterUndoMail.lifecycleState,
+      .added,
+      "撤销删除重建提醒后，必须按 message:// URL 反向认领并恢复『已添加待办事项』，严禁分裂成『暂不处理 + 已存在提醒』"
+    )
+    XCTAssertEqual(mailStore.addedMails.count, 1)
+    XCTAssertTrue(mailStore.deferredMails.isEmpty)
+    let reboundID = try XCTUnwrap(afterUndoMail.todos.first?.addedReminderID)
+    XCTAssertEqual(remindersStore.liveReminder(matchingIDOrExternalID: reboundID)?.id, recreatedReminder.id)
+
+    let persisted = try XCTUnwrap(persistence.loadAll().first)
+    XCTAssertEqual(persisted.lifecycleState, .added)
+  }
+
+  @MainActor
+  func testExternalIdReconciliationAndPartialIncompleteRefreshPreserveAddedMailState() async throws {
+    let source = TestMockMailSource(isRunning: true, simulateLaunchStartsMail: false)
+    let msgID = "20261215.101500.extid@corp.example.com"
+    source.headers = [
+      MailHeaderItem(
+        messageID: msgID,
+        accountName: "工作邮箱",
+        mailboxName: "INBOX",
+        senderName: "架构组",
+        senderEmail: "arch@corp.example.com",
+        subject: "跨设备 ExternalID 对账回归",
+        receivedAt: Date()
+      )
+    ]
+
+    AppTestURLProtocol.setBodyStringResponder { _ in
+      try AppTestURLProtocol.pureSummaryResponseJSON(
+        summary: "验证 externalId 索引与轻量未完成刷新的三态稳定性。",
+        todos: [
+          [
+            "title": "验证 ExternalID 对账",
+            "detail": "保持已添加状态",
+            "priority": "medium",
+          ]
+        ]
+      )
+    }
+
+    let (mailStore, _, remindersStore, remindersBackend, _) = makeFixture(source: source)
+    remindersStore.onRemindersCatalogOrItemsChanged = { [weak mailStore, weak remindersStore] in
+      guard let mailStore, let remindersStore else { return }
+      mailStore.reconcileWithReminders(remindersStore)
+    }
+    await remindersStore.refresh(showToast: false)
+    await mailStore.pollOnce()
+
+    let mail = try XCTUnwrap(mailStore.records.first)
+    await mailStore.addMailToReminders(mailID: mail.id, remindersStore: remindersStore)
+    let created = try XCTUnwrap(remindersStore.reminders.first)
+
+    // 模拟跨设备同步后本地 calendarItemIdentifier 变更，但 externalId 保持不变，且该提醒已完成
+    var syncedCompleted = created
+    syncedCompleted = ReminderItem(
+      id: "new-local-ek-uuid-999",
+      externalId: created.externalId,
+      calendarId: created.calendarId,
+      title: created.title,
+      notes: created.notes,
+      urlString: created.urlString,
+      dueDate: created.dueDate,
+      hasTime: created.hasTime,
+      dueTimeHour: created.dueTimeHour,
+      dueTimeMinute: created.dueTimeMinute,
+      priority: created.priority,
+      isCompleted: true
+    )
+    remindersBackend.reminders = [syncedCompleted]
+
+    // 1. 轻量未完成徽章刷新（可能仅加载未完成提醒）或全量刷新后，externalId 仍存在，绝不能误退回 .deferred
+    await remindersStore.refreshIncompleteBadgeIfAuthorized()
+    XCTAssertEqual(mailStore.records.first?.lifecycleState, .added)
+
+    await remindersStore.refresh(showToast: false)
+    XCTAssertEqual(remindersStore.liveReminder(matchingIDOrExternalID: created.externalId)?.id, "new-local-ek-uuid-999")
+    XCTAssertEqual(mailStore.records.first?.lifecycleState, .added)
+  }
+}
 
 private final class MailOpenedURLsBox: @unchecked Sendable {
   var urls: [URL] = []
-}
-
-private final class MailStoreMockSource: MailSourceProtocol, @unchecked Sendable {
-  private let lock = NSLock()
-  private var _isRunning: Bool
-  var accounts: [String] = ["工作邮箱 (iCloud)", "企业邮箱 (Exchange)"]
-  var accountFetchErrorMessage: String?
-  var simulateLaunchStartsMail: Bool = false
-  var headers: [MailHeaderItem] = []
-  var bodies: [String: String] = [:]
-  var contentFetchDelayNanoseconds: UInt64 = 0
-
-  private(set) var fetchHeadersCallCount: Int = 0
-  private(set) var fetchContentCallCount: Int = 0
-  private(set) var launchCallCount: Int = 0
-
-  init(isRunning: Bool) {
-    self._isRunning = isRunning
-  }
-
-  var isRunning: Bool {
-    get { lock.withLock { _isRunning } }
-    set { lock.withLock { _isRunning = newValue } }
-  }
-
-  func isMailAppRunning() -> Bool {
-    isRunning
-  }
-
-  func launchMailApp() async -> Bool {
-    lock.withLock {
-      launchCallCount += 1
-      if simulateLaunchStartsMail {
-        _isRunning = true
-      }
-      return _isRunning
-    }
-  }
-
-  func fetchAccountNames() async throws -> [String] {
-    try lock.withLock {
-      if let err = accountFetchErrorMessage {
-        throw AppFailure.message(err)
-      }
-      return accounts
-    }
-  }
-
-  func fetchRecentHeaders(
-    since cutoffDate: Date,
-    maxCount: Int,
-    accountFilter: Set<String>
-  ) async throws -> [MailHeaderItem] {
-    lock.withLock {
-      fetchHeadersCallCount += 1
-      let filtered = headers.filter { item in
-        guard item.receivedAt >= cutoffDate else { return false }
-        if !accountFilter.isEmpty && !accountFilter.contains(item.accountName) {
-          return false
-        }
-        return true
-      }
-      return Array(filtered.prefix(maxCount))
-    }
-  }
-
-  func fetchMessageContent(messageID: String, accountName: String, mailboxName: String) async throws -> String {
-    let (delay, text): (UInt64, String) = lock.withLock {
-      fetchContentCallCount += 1
-      let normalized = MailURLBuilder.normalizeMessageID(messageID)
-      let body = bodies[messageID] ?? bodies[normalized] ?? "合成邮件正文：\(normalized)"
-      return (contentFetchDelayNanoseconds, body)
-    }
-    if delay > 0 {
-      try await Task.sleep(nanoseconds: delay)
-    }
-    return text
-  }
-}
-
-private final class MailStoreMockURLProtocol: URLProtocol {
-  private static let lock = NSLock()
-  private static var _requestCount: Int = 0
-  static var responder: ((String) -> Data)?
-
-  static var requestCount: Int {
-    lock.withLock { _requestCount }
-  }
-
-  static func reset() {
-    lock.withLock {
-      _requestCount = 0
-      responder = nil
-    }
-  }
-
-  static func pureSummaryResponseJSON(
-    summary: String,
-    todos: [[String: Any]]
-  ) -> Data {
-    let innerObj: [String: Any] = [
-      "summary": summary,
-      "hasTodo": !todos.isEmpty,
-      "todos": todos,
-    ]
-    let innerData = try! JSONSerialization.data(withJSONObject: innerObj)
-    let innerString = String(decoding: innerData, as: UTF8.self)
-    let envelope: [String: Any] = [
-      "id": "resp_test_\(UUID().uuidString)",
-      "status": "completed",
-      "output": [
-        [
-          "type": "message",
-          "content": [
-            [
-              "type": "output_text",
-              "text": innerString,
-            ]
-          ],
-        ]
-      ],
-    ]
-    return try! JSONSerialization.data(withJSONObject: envelope)
-  }
-
-  override class func canInit(with request: URLRequest) -> Bool {
-    true
-  }
-
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-    request
-  }
-
-  override func startLoading() {
-    let bodyString = Self.extractBodyString(from: request)
-    let currentResponder: ((String) -> Data)? = Self.lock.withLock {
-      Self._requestCount += 1
-      return Self.responder
-    }
-
-    let payload = currentResponder?(bodyString)
-      ?? Self.pureSummaryResponseJSON(summary: "默认测试邮件纯内容摘要", todos: [])
-
-    let response = HTTPURLResponse(
-      url: request.url ?? URL(string: "https://api.openai.com/v1/responses")!,
-      statusCode: 200,
-      httpVersion: "HTTP/1.1",
-      headerFields: ["Content-Type": "application/json"]
-    )!
-    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: payload)
-    client?.urlProtocolDidFinishLoading(self)
-  }
-
-  override func stopLoading() {}
-
-  private static func extractBodyString(from request: URLRequest) -> String {
-    if let data = request.httpBody {
-      return String(decoding: data, as: UTF8.self)
-    }
-    guard let stream = request.httpBodyStream else { return "" }
-    stream.open()
-    defer { stream.close() }
-    var buffer = [UInt8](repeating: 0, count: 4096)
-    var data = Data()
-    while stream.hasBytesAvailable {
-      let read = stream.read(&buffer, maxLength: buffer.count)
-      if read > 0 {
-        data.append(buffer, count: read)
-      } else {
-        break
-      }
-    }
-    return String(decoding: data, as: UTF8.self)
-  }
-}
-
-private final class MailStoreMockRemindersBackend: RemindersBackendProtocol {
-  var calendars: [ReminderCalendarItem] = [
-    ReminderCalendarItem(
-      id: "cal-mail",
-      title: "邮件待办",
-      colorHex: "#E60012",
-      sourceTitle: "iCloud",
-      sourceIdentifier: "src-icloud",
-      isDefault: true,
-      allowsModifications: true
-    )
-  ]
-  var createdReminders: [ReminderItem] = []
-  var createDelayNanoseconds: UInt64 = 0
-
-  func authorizationStatus() -> RemindersAuthState {
-    .fullAccess
-  }
-
-  func requestFullAccess() async throws -> RemindersAuthState {
-    .fullAccess
-  }
-
-  func availableSources() -> [ReminderSourceInfo] {
-    [ReminderSourceInfo(id: "src-icloud", title: "iCloud")]
-  }
-
-  func fetchAll() async throws -> (calendars: [ReminderCalendarItem], reminders: [ReminderItem]) {
-    (calendars, createdReminders)
-  }
-
-  func createReminder(_ draft: ReminderDraft) async throws -> ReminderItem {
-    if createDelayNanoseconds > 0 {
-      try await Task.sleep(nanoseconds: createDelayNanoseconds)
-    }
-    let id = "rem-\(createdReminders.count + 1)"
-    let item = ReminderItem(
-      id: id,
-      externalId: "ek-\(id)",
-      calendarId: draft.calendarId,
-      title: draft.title,
-      notes: draft.notes,
-      urlString: draft.urlString,
-      dueDate: draft.dueDate,
-      hasTime: draft.hasTime,
-      dueTimeHour: draft.dueTimeHour,
-      dueTimeMinute: draft.dueTimeMinute,
-      isUrgent: draft.isUrgent,
-      recurrence: draft.recurrence,
-      earlyReminder: draft.earlyReminder,
-      priority: draft.priority,
-      isCompleted: false,
-      creationDate: Date(),
-      lastModifiedDate: Date()
-    )
-    createdReminders.append(item)
-    return item
-  }
-
-  func updateReminder(_ item: ReminderItem) async throws -> ReminderItem {
-    if let idx = createdReminders.firstIndex(where: { $0.id == item.id }) {
-      createdReminders[idx] = item
-    }
-    return item
-  }
-
-  func deleteReminder(id: String) async throws {
-    createdReminders.removeAll { $0.id == id }
-  }
-
-  func createCalendar(title: String, colorHex: String, sourceIdentifier: String?) async throws -> ReminderCalendarItem {
-    let created = ReminderCalendarItem(
-      id: "cal-\(calendars.count + 1)",
-      title: title,
-      colorHex: colorHex,
-      sourceTitle: "iCloud",
-      sourceIdentifier: sourceIdentifier ?? "src-icloud",
-      isDefault: false,
-      allowsModifications: true
-    )
-    calendars.append(created)
-    return created
-  }
-
-  func updateCalendar(id: String, title: String, colorHex: String) async throws -> ReminderCalendarItem {
-    guard let idx = calendars.firstIndex(where: { $0.id == id }) else {
-      throw RemindersBackendError.calendarNotFound
-    }
-    calendars[idx].title = title
-    calendars[idx].colorHex = colorHex
-    return calendars[idx]
-  }
-
-  func deleteCalendar(id: String) async throws {
-    calendars.removeAll { $0.id == id }
-  }
-
-  func startObservingChanges(_ onChange: @escaping @Sendable () -> Void) {}
-  func stopObservingChanges() {}
 }

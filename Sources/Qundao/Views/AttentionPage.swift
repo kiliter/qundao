@@ -5,6 +5,27 @@ struct AttentionPage: View {
   var body: some View { AttentionBrowser() }
 }
 
+/// 纯派生记忆化缓存：按 revision 缓存「包含历史」线程与有摘要群集合，避免搜索输入或局部状态刷新时重复全量组装。
+@MainActor
+private final class AttentionBrowserMemoCache {
+  struct HistoryKey: Equatable {
+    let accountID: String
+    let attentionsRevision: UInt64
+    let digestsRevision: UInt64
+  }
+
+  struct DigestGroupsKey: Equatable {
+    let accountID: String
+    let digestsRevision: UInt64
+  }
+
+  var historyKey: HistoryKey?
+  var historyThreads: [AttentionThread] = []
+
+  var digestGroupsKey: DigestGroupsKey?
+  var digestGroupIDs: Set<String> = []
+}
+
 struct AttentionBrowser: View {
   static let pinnedTodosThreadID = "__qundao_special_todos__"
   static let pinnedMailThreadID = "__qundao_mail_focus__"
@@ -14,15 +35,43 @@ struct AttentionBrowser: View {
   @State private var showHistory = false
   @State private var search = ""
   @State private var showListPicker = true
+  @State private var memoCache = AttentionBrowserMemoCache()
 
-  private var threads: [AttentionThread] {
-    if !showHistory { return store.pendingAttention.threads }
-    return AttentionFeed.threads(
+  private func resolveThreads() -> [AttentionThread] {
+    if !showHistory {
+      return store.pendingAttention.threads
+    }
+    let key = AttentionBrowserMemoCache.HistoryKey(
+      accountID: store.preferences.accountID,
+      attentionsRevision: store.attentionsRevision,
+      digestsRevision: store.digestsRevision
+    )
+    if memoCache.historyKey == key {
+      return memoCache.historyThreads
+    }
+    let built = AttentionFeed.threads(
       attentions: store.allAttentions,
       digests: store.allDigests,
       account: store.preferences.accountID,
-      includeHistory: showHistory
+      includeHistory: true
     )
+    memoCache.historyKey = key
+    memoCache.historyThreads = built
+    return built
+  }
+
+  private func resolveDigestGroupIDs() -> Set<String> {
+    let key = AttentionBrowserMemoCache.DigestGroupsKey(
+      accountID: store.preferences.accountID,
+      digestsRevision: store.digestsRevision
+    )
+    if memoCache.digestGroupsKey == key {
+      return memoCache.digestGroupIDs
+    }
+    let built = Set(store.digests.map(\.groupID))
+    memoCache.digestGroupsKey = key
+    memoCache.digestGroupIDs = built
+    return built
   }
 
   private var watchedCalendars: [ReminderCalendarItem] {
@@ -30,12 +79,14 @@ struct AttentionBrowser: View {
     return store.remindersStore.calendars.filter { watchedIDs.contains($0.id) }
   }
 
-  private func buildRows(wechatThreads: [AttentionThread]) -> [ConversationRow] {
+  private func buildRows(
+    wechatThreads: [AttentionThread],
+    watchedCalCount: Int
+  ) -> [ConversationRow] {
     let remindersStore = store.remindersStore
     let watchedTodos = remindersStore.watchedIncompleteReminders
     let todayTodos = remindersStore.watchedTodayReminders
     let upcomingTodos = remindersStore.watchedUpcomingReminders
-    let watchedCalCount = watchedCalendars.count
     let notchMails = store.mailStore.notchMails
     let deferredMails = store.mailStore.deferredMails
 
@@ -65,14 +116,12 @@ struct AttentionBrowser: View {
         avatarText: "待",
         timeTextOverride: remindersStore.authState.isAuthorized ? "\(watchedCalCount) 个列表" : "待授权",
         isTodoSpecial: true
-      )
+      ),
     ]
 
     let mailPreview: String
     if let firstMail = notchMails.first {
-      let sender = firstMail.senderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        ? firstMail.senderEmail
-        : firstMail.senderName
+      let sender = WorkMailFormatting.senderDisplay(for: firstMail, includeEmailWhenNamed: false)
       mailPreview = "\(sender)：\(firstMail.subject)"
     } else {
       mailPreview = "刘海新邮件已处理完（暂不处理 \(deferredMails.count) 封）"
@@ -93,8 +142,8 @@ struct AttentionBrowser: View {
       )
     )
 
-    let wechatRows = wechatThreads.map { thread in
-      let latest = thread.entries[0]
+    let wechatRows: [ConversationRow] = wechatThreads.compactMap { thread in
+      guard let latest = thread.entries.first else { return nil }
       return ConversationRow(
         id: thread.id,
         name: latest.groupName,
@@ -111,11 +160,13 @@ struct AttentionBrowser: View {
   }
 
   var body: some View {
-    let wechatThreads = self.threads
-    let digestGroups = Set(store.digests.map(\.groupID))
+    let wechatThreads = resolveThreads()
+    let wechatThreadByID = Dictionary(uniqueKeysWithValues: wechatThreads.map { ($0.id, $0) })
+    let digestGroups = resolveDigestGroupIDs()
     let watchedTodos = store.remindersStore.watchedIncompleteReminders
     let todayCount = store.remindersStore.watchedTodayCount
-    let watchedCalCount = watchedCalendars.count
+    let watchedCals = watchedCalendars
+    let watchedCalCount = watchedCals.count
 
     VStack(spacing: 0) {
       P5PageHeader(
@@ -169,7 +220,7 @@ struct AttentionBrowser: View {
       }
 
       ConversationBrowser(
-        rows: buildRows(wechatThreads: wechatThreads),
+        rows: buildRows(wechatThreads: wechatThreads, watchedCalCount: watchedCalCount),
         selection: Bindable(store).attentionGroupID,
         search: $search,
         emptyTitle: "暂无待关注内容",
@@ -178,15 +229,15 @@ struct AttentionBrowser: View {
         matchPreviewInSearch: true,
         footerUnit: "个关注线程",
         rowContextMenu: { row in
-          AnyView(attentionRowContextMenu(for: row, wechatThreads: wechatThreads, digestGroups: digestGroups))
+          attentionRowContextMenu(for: row, wechatThreadByID: wechatThreadByID, digestGroups: digestGroups)
         }
       ) { id in
         if id == Self.pinnedTodosThreadID {
-          pinnedTodosDetailView
+          pinnedTodosDetailView(watchedCals: watchedCals)
         } else if id == Self.pinnedMailThreadID {
           pinnedMailDetailView
         } else {
-          wechatThreadDetailView(id: id, threads: wechatThreads, digestGroups: digestGroups)
+          wechatThreadDetailView(id: id, thread: wechatThreadByID[id], digestGroups: digestGroups)
         }
       }
 
@@ -217,7 +268,7 @@ struct AttentionBrowser: View {
         Image(systemName: "checklist")
           .font(.system(size: 11, weight: .bold))
           .foregroundStyle(P5.red)
-        Text("授权读取本机「提醒事项」后，可多选列表实时汇总未完成项至 待(n)：")
+        Text("授权读取本机「提醒事项」后，可多选列表实时汇总未完成项至 [今 / 待]：")
           .font(.system(size: 11, weight: .bold))
           .foregroundStyle(P5.ink)
           .lineLimit(1)
@@ -255,7 +306,7 @@ struct AttentionBrowser: View {
               } label: {
                 HStack(spacing: 5) {
                   Circle()
-                    .fill(isOn ? Color.white : Color(hexString: cal.colorHex))
+                    .fill(isOn ? Color.white : P5WorkPalette.cachedColor(cal.colorHex))
                     .frame(width: 7, height: 7)
                   Text("\(cal.title) (\(count))")
                     .font(.system(size: 11, weight: .bold))
@@ -292,7 +343,7 @@ struct AttentionBrowser: View {
     }
     .padding(.horizontal, 20)
     .padding(.vertical, 8)
-    .background(Color(red: 0.922, green: 0.910, blue: 0.878))
+    .background(P5WorkPalette.sidebarPaper)
     .overlay(alignment: .bottom) {
       Rectangle().fill(P5.ink.opacity(0.16)).frame(height: 1)
     }
@@ -300,13 +351,14 @@ struct AttentionBrowser: View {
 
   // MARK: - Detail 1: Pinned Multi-List Incomplete Todos (2-Tier Today vs Upcoming)
 
-  private var pinnedTodosDetailView: some View {
+  private func pinnedTodosDetailView(watchedCals: [ReminderCalendarItem]) -> some View {
     let remindersStore = store.remindersStore
     let watchedTodos = remindersStore.watchedIncompleteReminders
     let todayTodos = remindersStore.watchedTodayReminders
     let upcomingTodos = remindersStore.watchedUpcomingReminders
     let overdueCount = remindersStore.watchedOverdueCount
-    let watchedNames = watchedCalendars.map(\.title).joined(separator: "、")
+    let watchedNames = watchedCals.map(\.title).joined(separator: "、")
+    let writableCalendars = remindersStore.writableCalendars
 
     return VStack(spacing: 0) {
       HStack(spacing: 12) {
@@ -364,36 +416,14 @@ struct AttentionBrowser: View {
 
       if !remindersStore.authState.isAuthorized {
         VStack(spacing: 14) {
-          P5PaperCard {
-            HStack(spacing: 10) {
-              P5Badge(text: "EventKit 提醒事项", color: P5.red)
-              Text("授权读取提醒事项列表以启用 [今 N | 待 M]")
-                .font(.system(size: 15, weight: .black))
-            }
-            Text("群岛仅读取并同步你指定的提醒事项列表，在顶部刘海和「需要关注」实时呈现「今天就要处理完」与「后续待处理」双层待办，并支持将邮件摘要与微信消息默认按今天（当天）写入提醒事项。")
-              .font(.system(size: 12.5))
-              .lineSpacing(4)
-              .foregroundStyle(P5.secondary)
-            HStack(spacing: 10) {
-              if remindersStore.authState == .notDetermined {
-                Button("授权读取提醒事项列表") {
-                  Task { await remindersStore.requestAccess() }
-                }
-                .buttonStyle(P5ButtonStyle(kind: .primary))
-              } else {
-                Button("前往系统设置开启提醒事项权限") {
-                  remindersStore.openSystemRemindersPrivacySettings()
-                }
-                .buttonStyle(P5ButtonStyle(kind: .primary))
-
-                Button("重新检查权限") {
-                  Task { await remindersStore.refreshIncompleteBadgeIfAuthorized() }
-                }
-                .buttonStyle(P5ButtonStyle())
-              }
-            }
-          }
-          .frame(maxWidth: 560)
+          WorkRemindersAuthGuideCard(
+            authState: remindersStore.authState,
+            errorBanner: remindersStore.errorBanner,
+            showRansomHeader: false,
+            onRequestAccess: { Task { await remindersStore.requestAccess() } },
+            onOpenSystemSettings: { remindersStore.openSystemRemindersPrivacySettings() },
+            onRecheck: { Task { await remindersStore.refreshIncompleteBadgeIfAuthorized() } }
+          )
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -411,7 +441,7 @@ struct AttentionBrowser: View {
               }
             }
             .rotationEffect(.degrees(-2))
-          Text(watchedCalendars.isEmpty ? "请在上方工具条勾选至少一个提醒事项列表。" : "所选提醒事项列表中没有未完成的事项。")
+          Text(watchedCals.isEmpty ? "请在上方工具条勾选至少一个提醒事项列表。" : "所选提醒事项列表中没有未完成的事项。")
             .font(.system(size: 12))
             .foregroundStyle(P5.secondary)
         }
@@ -428,7 +458,7 @@ struct AttentionBrowser: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(
-                  todayTodos.isEmpty ? Color(red: 0.086, green: 0.639, blue: 0.290) : P5.red,
+                  todayTodos.isEmpty ? P5WorkPalette.greenBright : P5.red,
                   in: P5Slant(slant: 0.06)
                 )
               if overdueCount > 0 {
@@ -442,7 +472,7 @@ struct AttentionBrowser: View {
               Spacer()
               Text("\(todayTodos.count) 项")
                 .font(P5.numeral(12))
-                .foregroundStyle(todayTodos.isEmpty ? Color(red: 0.086, green: 0.639, blue: 0.290) : P5.red)
+                .foregroundStyle(todayTodos.isEmpty ? P5WorkPalette.greenBright : P5.red)
             }
 
             if todayTodos.isEmpty {
@@ -451,22 +481,23 @@ struct AttentionBrowser: View {
                   .font(.system(size: 13, weight: .black))
                   .foregroundStyle(.white)
                   .frame(width: 24, height: 24)
-                  .background(Color(red: 0.086, green: 0.639, blue: 0.290))
+                  .background(P5WorkPalette.greenBright)
                 Text("今日必做已全部清零！以下为明天及后续待处理事项。")
                   .font(.system(size: 12, weight: .bold))
-                  .foregroundStyle(Color(red: 0.086, green: 0.514, blue: 0.250))
+                  .foregroundStyle(P5WorkPalette.green)
                 Spacer(minLength: 0)
               }
               .padding(.horizontal, 14)
               .padding(.vertical, 10)
-              .background(Color(red: 0.902, green: 0.965, blue: 0.922))
-              .overlay(Rectangle().stroke(Color(red: 0.086, green: 0.639, blue: 0.290).opacity(0.45), lineWidth: 1.2))
+              .background(P5WorkPalette.greenSoft)
+              .overlay(Rectangle().stroke(P5WorkPalette.greenBright.opacity(0.45), lineWidth: 1.2))
             } else {
               ForEach(todayTodos) { item in
                 AttentionWatchedReminderRow(
                   item: item,
                   displayInfo: remindersStore.rowDisplayInfo(for: item.id),
                   urgentTier: true,
+                  writableCalendars: writableCalendars,
                   onToggleComplete: {
                     Task { await remindersStore.toggleComplete(item.id) }
                   },
@@ -501,6 +532,7 @@ struct AttentionBrowser: View {
                   item: item,
                   displayInfo: remindersStore.rowDisplayInfo(for: item.id),
                   urgentTier: false,
+                  writableCalendars: writableCalendars,
                   onToggleComplete: {
                     Task { await remindersStore.toggleComplete(item.id) }
                   },
@@ -559,47 +591,13 @@ struct AttentionBrowser: View {
       Divider()
 
       if let mailIssue {
-        HStack(spacing: 10) {
-          Text("邮件探活 · \(mailIssue.shortStatus)")
-            .font(.system(size: 10.5, weight: .black))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(P5.warn, in: P5Slant(slant: 0.08))
-          Text(mailIssue.reason)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .truncationMode(.tail)
-          Spacer(minLength: 6)
-          Button(store.upstreamHealth.probingMail ? "启动探活中…" : "启动 Apple Mail") {
-            Task { await store.launchMailAndReconnect() }
-          }
-          .buttonStyle(.plain)
-          .font(.system(size: 10.5, weight: .heavy))
-          .foregroundStyle(.black)
-          .padding(.horizontal, 9)
-          .padding(.vertical, 4.5)
-          .background(P5.warn, in: P5Slant(slant: 0.06))
-          .disabled(store.upstreamHealth.probingMail)
-
-          Button("立即探活") {
-            Task { await store.probeMail() }
-          }
-          .buttonStyle(.plain)
-          .font(.system(size: 10.5, weight: .heavy))
-          .foregroundStyle(.white)
-          .padding(.horizontal, 9)
-          .padding(.vertical, 4.5)
-          .background(Color(white: 0.2), in: P5Slant(slant: 0.06))
-          .disabled(store.upstreamHealth.probingMail)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(P5.ink)
-        .overlay(alignment: .top) {
-          P5HazardStripe(stripeWidth: 7, gapWidth: 7, background: P5.ink).frame(height: 3.5)
-        }
+        P5MailLivenessBanner(
+          issue: mailIssue,
+          isProbing: store.upstreamHealth.probingMail,
+          horizontalPadding: 16,
+          onLaunchMail: { Task { await store.launchMailAndReconnect() } },
+          onProbeNow: { Task { await store.probeMail() } }
+        )
       }
 
       if notchMails.isEmpty {
@@ -669,47 +667,62 @@ struct AttentionBrowser: View {
 
   private func wechatThreadDetailView(
     id: String,
-    threads: [AttentionThread],
+    thread: AttentionThread?,
     digestGroups: Set<String>
   ) -> some View {
-    let thread = threads.first(where: { $0.id == id })
     let entries = thread?.entries ?? []
     return VStack(spacing: 0) {
       HStack(spacing: 12) {
         if !compact { GroupAvatar(name: entries.first?.groupName ?? "群", size: 34) }
         VStack(alignment: .leading, spacing: 6) {
           Text(entries.first?.groupName ?? "群聊")
-            .font(compact ? .caption.bold() : .headline).lineLimit(1)
+            .font(compact ? .caption.bold() : .headline)
+            .lineLimit(1)
           Text("\(entries.count) 条关注 · \(thread?.pendingCount ?? 0) 条待阅")
-            .font(.system(size: 10)).foregroundStyle(P5.secondary)
+            .font(.system(size: 10))
+            .foregroundStyle(P5.secondary)
         }
         Spacer(minLength: 4)
         if !compact {
           Menu {
-            Button("查看群聊摘要") { store.summaryGroupID = id; store.page = .summary }
-              .disabled(!digestGroups.contains(id))
-          } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
-            .accessibilityLabel("群聊操作")
-          Button("本群已阅", systemImage: "checkmark") { store.readFocusEntries(entries.filter(\.isPending)) }
-            .buttonStyle(P5ButtonStyle(compact: true)).disabled((thread?.pendingCount ?? 0) == 0)
-            .help("仅将本群当前待关注内容标记已阅，不改变微信未读")
+            Button("查看群聊摘要") {
+              store.summaryGroupID = id
+              store.page = .summary
+            }
+            .disabled(!digestGroups.contains(id))
+          } label: {
+            Image(systemName: "ellipsis")
+          }
+          .menuStyle(.borderlessButton)
+          .fixedSize()
+          .accessibilityLabel("群聊操作")
+
+          Button("本群已阅", systemImage: "checkmark") {
+            store.readFocusEntries(entries.filter(\.isPending))
+          }
+          .buttonStyle(P5ButtonStyle(compact: true))
+          .disabled((thread?.pendingCount ?? 0) == 0)
+          .help("仅将本群当前待关注内容标记已阅，不改变微信未读")
         }
-      }.padding(compact ? 10 : 18)
+      }
+      .padding(compact ? 10 : 18)
       Divider()
       ScrollView {
         LazyVStack(alignment: .leading, spacing: compact ? 10 : 18) {
           ForEach(entries) { entry in
             FocusReadingCard(entry: entry, compact: compact, tags: thread?.tags(for: entry) ?? [])
           }
-        }.padding(compact ? 10 : 20)
+        }
+        .padding(compact ? 10 : 20)
       }
-    }.background(P5ReadingBackground())
+    }
+    .background(P5ReadingBackground())
   }
 
   @ViewBuilder
   private func attentionRowContextMenu(
     for row: ConversationRow,
-    wechatThreads: [AttentionThread],
+    wechatThreadByID: [String: AttentionThread],
     digestGroups: Set<String>
   ) -> some View {
     if row.id == Self.pinnedTodosThreadID {
@@ -734,32 +747,21 @@ struct AttentionBrowser: View {
       Button("立即探活 Apple Mail") {
         Task { await store.probeMail() }
       }
-    } else if let thread = wechatThreads.first(where: { $0.id == row.id }),
-              let latest = thread.entries.first {
+    } else if let thread = wechatThreadByID[row.id],
+              let latest = thread.entries.first
+    {
       let latestSeed = store.memoSeed(for: latest, tags: thread.tags(for: latest))
-      if let linked = store.remindersStore.linkedReminder(forWeChatRecordID: latestSeed.recordID) {
-        Button("✓ 查看最新关注关联的备忘") {
-          store.inspectReminder(linked.id)
-        }
-      } else {
-        let inferred = latestSeed.inferredDue
-        if let inferred, inferred.isMoreSpecificThanToday() {
-          Button("＋ 将本群最新关注加入备忘（\(inferred.smartBadgeLabel())）") {
-            Task { await store.addWeChatMemo(latestSeed) }
-          }
-        } else {
-          Button("＋ 将本群最新关注加入今日备忘") {
-            Task { await store.addWeChatMemo(latestSeed) }
-          }
-        }
-        Menu("指定时间加入备忘") {
-          ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
-            Button(preset.displayName) {
-              Task { await store.addWeChatMemo(latestSeed, duePreset: preset) }
-            }
-          }
-        }
-      }
+      let linked = store.remindersStore.linkedReminder(forWeChatRecordID: latestSeed.recordID)
+      let inferred = linked == nil ? latestSeed.inferredDue : nil
+
+      WorkWeChatMemoMenuContent(
+        linkedReminder: linked,
+        inferredDue: inferred,
+        writableCalendars: store.remindersStore.writableCalendars,
+        addDefaultTitlePrefix: "＋ 将本群最新关注加入",
+        linkedInspectTitle: "✓ 查看最新关注关联的备忘",
+        buildSeed: { latestSeed }
+      )
       Divider()
       Button("本群已阅（仅更新群岛本地状态）") {
         store.readFocusEntries(thread.entries.filter(\.isPending))
@@ -828,6 +830,7 @@ private struct AttentionWatchedReminderRow: View {
   let item: ReminderItem
   let displayInfo: ReminderRowDisplayInfo?
   var urgentTier: Bool = false
+  let writableCalendars: [ReminderCalendarItem]
   let onToggleComplete: () -> Void
   let onOpenURL: (String) -> Void
   let onInspect: () -> Void
@@ -835,12 +838,20 @@ private struct AttentionWatchedReminderRow: View {
   @State private var checkHovering = false
 
   var body: some View {
-    let accentColor = urgentTier ? P5.red : (displayInfo?.listColor ?? P5.red)
+    let calColor: Color = {
+      if let hex = displayInfo?.calendarColorHex {
+        return P5WorkPalette.cachedColor(hex)
+      }
+      return displayInfo?.listColor ?? P5.red
+    }()
+    let accentColor = urgentTier ? P5.red : calColor
     let isOverdue = displayInfo?.isOverdue ?? item.isOverdue()
     let isToday = displayInfo?.isToday ?? item.isDueToday()
     let dueText = displayInfo?.dueBadgeText ?? item.compactDueBadgeText()
     let calendarTitle = displayInfo?.calendarTitle ?? "提醒事项"
-    let calColor = displayInfo?.listColor ?? P5.red
+    let hasURL = displayInfo?.hasURL ?? !item.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let isMailLink = displayInfo?.isMailLink ?? item.isMailLink
+    let isWeChatLink = displayInfo?.isWeChatLink ?? item.isWeChatLink
 
     HStack(alignment: .top, spacing: 11) {
       Button(action: onToggleComplete) {
@@ -876,7 +887,7 @@ private struct AttentionWatchedReminderRow: View {
             .lineLimit(1)
         }
 
-        HStack(spacing: 6) {
+        TagFlowLayout(spacing: 6) {
           HStack(spacing: 4) {
             Circle().fill(calColor).frame(width: 6, height: 6)
             Text(calendarTitle)
@@ -912,44 +923,44 @@ private struct AttentionWatchedReminderRow: View {
               )
           }
 
-          if item.isMailLink {
+          if isMailLink {
             Button {
               onOpenURL(item.urlString)
             } label: {
               Text("✉️ 点击打开对应邮件")
                 .font(.system(size: 10.5, weight: .heavy))
-                .foregroundStyle(Color(red: 0.043, green: 0.420, blue: 0.796))
+                .foregroundStyle(P5WorkPalette.blue)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
-                .background(Color(red: 0.906, green: 0.945, blue: 0.984))
-                .overlay(Rectangle().stroke(Color(red: 0.043, green: 0.420, blue: 0.796).opacity(0.35), lineWidth: 1))
+                .background(P5WorkPalette.blueSoft)
+                .overlay(Rectangle().stroke(P5WorkPalette.blue.opacity(0.35), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .help("通过 message:// 深度链接在 Apple Mail 中打开原邮件")
-          } else if item.isWeChatLink {
+          } else if isWeChatLink {
             Button {
               onOpenURL(item.urlString)
             } label: {
               Text("💬 点击查看对应微信摘要")
                 .font(.system(size: 10.5, weight: .heavy))
-                .foregroundStyle(Color(red: 0.114, green: 0.514, blue: 0.282))
+                .foregroundStyle(P5WorkPalette.green)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
-                .background(Color(red: 0.902, green: 0.957, blue: 0.925))
-                .overlay(Rectangle().stroke(Color(red: 0.114, green: 0.514, blue: 0.282).opacity(0.35), lineWidth: 1))
+                .background(P5WorkPalette.greenSoft)
+                .overlay(Rectangle().stroke(P5WorkPalette.green.opacity(0.35), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .help("在群岛主窗口定位对应微信群聊摘要或原文")
-          } else if displayInfo?.hasURL == true {
+          } else if hasURL {
             Button {
               onOpenURL(item.urlString)
             } label: {
               Text("🔗 打开链接")
                 .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(Color(red: 0.043, green: 0.420, blue: 0.796))
+                .foregroundStyle(P5WorkPalette.blue)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2.5)
-                .background(Color(red: 0.906, green: 0.945, blue: 0.984))
+                .background(P5WorkPalette.blueSoft)
             }
             .buttonStyle(.plain)
           }
@@ -981,58 +992,48 @@ private struct AttentionWatchedReminderRow: View {
     .contentShape(Rectangle())
     .onTapGesture(count: 2, perform: onInspect)
     .contextMenu {
-      Button("✓ 标记为已完成", action: onToggleComplete)
-      Button("在「待办事项」中打开详情检查器", action: onInspect)
-      Divider()
-      Menu("快速改期") {
-        ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09]) { preset in
-          Button(preset.displayName) {
-            Task { await store.remindersStore.applyDuePreset(preset, to: item.id) }
-          }
+      WorkReminderQuickMenuContent(
+        item: item,
+        hasURL: hasURL,
+        isMailLink: isMailLink,
+        isWeChatLink: isWeChatLink,
+        writableCalendars: writableCalendars,
+        inspectorActionTitle: "在「待办事项」中打开详情检查器",
+        onToggleComplete: onToggleComplete,
+        onInspectorAction: onInspect,
+        onApplyDuePreset: { preset in
+          Task { await store.remindersStore.applyDuePreset(preset, to: item.id) }
+        },
+        onSetPriority: { priority in
+          Task { await store.remindersStore.setPriority(priority, for: item.id) }
+        },
+        onMoveToCalendar: { calID in
+          Task { await store.remindersStore.moveReminder(item.id, toCalendar: calID) }
+        },
+        onOpenURL: { onOpenURL(item.urlString) },
+        onCopyTitle: { P5Clipboard.copy(item.title) },
+        onDelete: {
+          Task { await store.remindersStore.deleteReminder(item.id) }
         }
-        Divider()
-        Button("清除提醒日期") {
-          Task { await store.remindersStore.applyDuePreset(.noDate, to: item.id) }
-        }
-      }
-      Menu("设置优先级") {
-        ForEach([ReminderPriority.high, .medium, .low, .none]) { p in
-          Button(p.filterDisplayName) {
-            Task { await store.remindersStore.setPriority(p, for: item.id) }
-          }
-        }
-      }
-      if !store.remindersStore.calendars.isEmpty {
-        Menu("移动到列表") {
-          ForEach(store.remindersStore.calendars.filter(\.allowsModifications)) { cal in
-            Button(cal.title) {
-              Task { await store.remindersStore.moveReminder(item.id, toCalendar: cal.id) }
-            }
-            .disabled(cal.id == item.calendarId)
-          }
-        }
-      }
-      if item.isMailLink {
-        Button("✉️ 在 Apple Mail 中打开原邮件") {
-          onOpenURL(item.urlString)
-        }
-      } else if item.isWeChatLink {
-        Button("💬 在主窗口定位对应微信摘要") {
-          onOpenURL(item.urlString)
-        }
-      }
-      Button("复制待办标题") {
-        P5Clipboard.copy(item.title)
-      }
-      Divider()
-      Button("删除此待办", role: .destructive) {
-        Task { await store.remindersStore.deleteReminder(item.id) }
-      }
+      )
     }
   }
 }
 
-// MARK: - Actionable Mail Card in AttentionPage (Pure Summary + Default-Today Time Selector + Context Menu)
+// MARK: - Actionable Mail Card in AttentionPage (Cached InferredDue + Shared Components)
+
+@MainActor
+private final class MailReadingCardDueCache {
+  struct Key: Equatable {
+    let mailID: String
+    let todoCount: Int
+    let subjectHash: Int
+    let summaryHash: Int
+  }
+
+  var key: Key?
+  var inferredDue: InferredReminderDue?
+}
 
 private struct AttentionNotchMailReadingCard: View {
   let mail: MailRecord
@@ -1044,221 +1045,158 @@ private struct AttentionNotchMailReadingCard: View {
   var onOpenInMailPage: () -> Void = {}
 
   @State private var selectedPreset: ReminderDuePreset? = nil
+  @State private var dueCache = MailReadingCardDueCache()
 
-  private var inferredDue: InferredReminderDue? {
-    mail.inferredDue()
+  private func resolveInferredDue() -> InferredReminderDue? {
+    let key = MailReadingCardDueCache.Key(
+      mailID: mail.id,
+      todoCount: mail.todos.count,
+      subjectHash: mail.subject.hashValue,
+      summaryHash: mail.summary.hashValue
+    )
+    if dueCache.key == key {
+      return dueCache.inferredDue
+    }
+    let computed = mail.inferredDue()
+    dueCache.key = key
+    dueCache.inferredDue = computed
+    return computed
   }
 
-  private var hasSpecificInferredDue: Bool {
-    inferredDue?.isMoreSpecificThanToday() == true
-  }
-
-  private var effectiveScheduleBadge: String {
+  private func effectiveScheduleBadge(inferred: InferredReminderDue?) -> String {
     if let selectedPreset {
       return selectedPreset.shortBadge
     }
-    if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
+    if let inferred, inferred.isMoreSpecificThanToday() {
       return inferred.smartBadgeLabel()
     }
     return ReminderDuePreset.today.shortBadge
   }
 
-  private var senderLabel: String {
-    let name = mail.senderName.trimmingCharacters(in: .whitespacesAndNewlines)
-    let email = mail.senderEmail.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !name.isEmpty && !email.isEmpty && name != email {
-      return "\(name) <\(email)>"
-    }
-    return name.isEmpty ? email : name
-  }
-
-  private func targetCalendarName(for todo: MailExtractedTodo) -> String {
-    if let resolved = remindersStore.resolvedMailTargetCalendarID(explicit: todo.targetCalendarID),
-       let cal = remindersStore.calendar(for: resolved) {
-      return cal.title
-    }
-    return "邮件待办"
-  }
-
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 8) {
-        P5Badge(text: "✉️ 新邮件", color: P5.red)
-        if !mail.accountName.isEmpty {
-          Text(mail.accountName)
-            .font(.system(size: 10, weight: .heavy))
+    let inferred = resolveInferredDue()
+    let scheduleBadge = effectiveScheduleBadge(inferred: inferred)
+    let senderLabel = WorkMailFormatting.senderDisplay(for: mail)
+
+    P5WorkTapedCard(paddingAmount: 20, shadowColor: P5.red, tapeRotation: -4, borderWidth: 1.4) {
+      VStack(alignment: .leading, spacing: 12) {
+        HStack(spacing: 8) {
+          P5Badge(text: "✉️ 新邮件", color: P5.red)
+          if !mail.accountName.isEmpty {
+            Text(mail.accountName)
+              .font(.system(size: 10, weight: .heavy))
+              .foregroundStyle(P5.ink)
+              .padding(.horizontal, 7)
+              .padding(.vertical, 3)
+              .background(P5.paper)
+              .overlay(Rectangle().stroke(P5.ink.opacity(0.28), lineWidth: 1))
+          }
+          Text(senderLabel)
+            .font(.system(size: 12, weight: .heavy))
             .foregroundStyle(P5.ink)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(P5.paper)
-            .overlay(Rectangle().stroke(P5.ink.opacity(0.28), lineWidth: 1))
-        }
-        Text(senderLabel)
-          .font(.system(size: 12, weight: .heavy))
-          .foregroundStyle(P5.ink)
-          .lineLimit(1)
-        Spacer(minLength: 4)
-        Text(mail.receivedAt, format: .dateTime.month().day().hour().minute())
-          .font(P5.numeral(11))
-          .foregroundStyle(P5.secondary)
-      }
-
-      Text(mail.subject)
-        .font(.system(size: 15.5, weight: .black))
-        .foregroundStyle(P5.ink)
-        .lineLimit(2)
-        .textSelection(.enabled)
-
-      Text(mail.summary)
-        .font(.system(size: 13))
-        .lineSpacing(5)
-        .foregroundStyle(P5.ink.opacity(0.88))
-        .textSelection(.enabled)
-
-      ForEach(mail.todos) { todo in
-        VStack(alignment: .leading, spacing: 4) {
-          Text("AI 提取待办草稿 → 目标列表：\(targetCalendarName(for: todo))")
-            .font(.system(size: 11, weight: .heavy))
-            .foregroundStyle(P5.red)
-          Text(todo.title)
-            .font(.system(size: 13, weight: .heavy))
-            .foregroundStyle(P5.ink)
-          let prio = ReminderPriority(mailPriorityString: todo.priority)
-          Text("优先级：\(prio.filterDisplayName) · 写入提醒时间：\(effectiveScheduleBadge)")
-            .font(.system(size: 11))
+            .lineLimit(1)
+          Spacer(minLength: 4)
+          Text(mail.receivedAt, format: .dateTime.month().day().hour().minute())
+            .font(P5.numeral(11))
             .foregroundStyle(P5.secondary)
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(P5.paper)
-        .overlay(Rectangle().stroke(P5.ink, lineWidth: 1.2))
-      }
 
-      // 智能推断时间（优先）+ 快捷预设选择条
-      HStack(spacing: 6) {
-        Text("⏰ 提醒时间：")
-          .font(.system(size: 11, weight: .heavy))
+        Text(mail.subject)
+          .font(.system(size: 15.5, weight: .black))
           .foregroundStyle(P5.ink)
-          .fixedSize()
+          .lineLimit(2)
+          .textSelection(.enabled)
 
-        if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
-          let isSelected = selectedPreset == nil
-          Button {
-            selectedPreset = nil
-          } label: {
-            Text(inferred.smartBadgeLabel())
-              .font(.system(size: 10.5, weight: isSelected ? .black : .bold))
-              .foregroundStyle(isSelected ? Color.white : P5.red)
-              .padding(.horizontal, 8)
-              .padding(.vertical, 3.5)
-              .background(isSelected ? P5.red : P5.paper)
-              .overlay(Rectangle().stroke(isSelected ? P5.ink : P5.red, lineWidth: 1))
+        Text(mail.summary)
+          .font(.system(size: 13))
+          .lineSpacing(5)
+          .foregroundStyle(P5.ink.opacity(0.88))
+          .textSelection(.enabled)
+
+        ForEach(mail.todos) { todo in
+          let calName = WorkMailFormatting.targetCalendarTitle(
+            explicit: todo.targetCalendarID,
+            remindersStore: remindersStore
+          )
+          VStack(alignment: .leading, spacing: 4) {
+            Text("AI 提取待办草稿 → 目标列表：\(calName)")
+              .font(.system(size: 11, weight: .heavy))
+              .foregroundStyle(P5.red)
+            Text(todo.title)
+              .font(.system(size: 13, weight: .heavy))
+              .foregroundStyle(P5.ink)
+            let prio = ReminderPriority(mailPriorityString: todo.priority)
+            Text("优先级：\(prio.filterDisplayName) · 写入提醒时间：\(scheduleBadge)")
+              .font(.system(size: 11))
+              .foregroundStyle(P5.secondary)
           }
-          .buttonStyle(.plain)
-          .help("根据邮件内容自动推断的提醒时间")
+          .padding(11)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(P5.paper)
+          .overlay(Rectangle().stroke(P5.ink, lineWidth: 1.2))
         }
 
-        ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
-          let isSelected = hasSpecificInferredDue
-            ? (selectedPreset == preset)
-            : ((selectedPreset ?? .today) == preset)
-          Button {
-            selectedPreset = preset
-          } label: {
-            Text(preset.shortBadge)
-              .font(.system(size: 10.5, weight: isSelected ? .black : .bold))
-              .foregroundStyle(isSelected ? Color.white : P5.ink)
-              .padding(.horizontal, 8)
-              .padding(.vertical, 3.5)
-              .background(isSelected ? P5.red : P5.paper)
-              .overlay(Rectangle().stroke(isSelected ? P5.ink : P5.ink.opacity(0.28), lineWidth: 1))
-          }
-          .buttonStyle(.plain)
+        // 统一复用共享的智能推断 + 快捷预设时间选择条
+        HStack(spacing: 6) {
+          Text("⏰ 提醒时间：")
+            .font(.system(size: 11, weight: .heavy))
+            .foregroundStyle(P5.ink)
+            .fixedSize()
+
+          WorkMailPresetTimeStrip(
+            inferredDue: inferred,
+            selectedPreset: $selectedPreset,
+            presets: ReminderDuePreset.quickAddPresets
+          )
         }
 
-        Spacer(minLength: 0)
-      }
+        Divider()
 
-      Divider()
-
-      HStack(spacing: 8) {
-        Button {
-          onAddTodo(selectedPreset)
-        } label: {
-          Text("＋ 添加到待办事项")
-            .font(.system(size: 12, weight: .heavy))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background {
-              ZStack {
-                P5Slant(slant: 0.04).fill(P5.ink).offset(x: 3, y: 3)
-                P5Slant(slant: 0.04).fill(P5.red)
-                P5Slant(slant: 0.04).stroke(P5.ink, lineWidth: 1.3)
+        HStack(spacing: 8) {
+          Button {
+            onAddTodo(selectedPreset)
+          } label: {
+            Text("＋ 添加到待办事项")
+              .font(.system(size: 12, weight: .heavy))
+              .foregroundStyle(.white)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 7)
+              .background {
+                ZStack {
+                  P5Slant(slant: 0.04).fill(P5.ink).offset(x: 3, y: 3)
+                  P5Slant(slant: 0.04).fill(P5.red)
+                  P5Slant(slant: 0.04).stroke(P5.ink, lineWidth: 1.3)
+                }
               }
-            }
-        }
-        .buttonStyle(.plain)
-
-        Button("暂不处理", action: onDefer)
-          .buttonStyle(P5ButtonStyle(kind: .primary, compact: true))
-          .help("从刘海收起，保持在「邮件待办 → 暂不处理」供稍后处理")
-
-        Button("忽略", action: onIgnore)
-          .buttonStyle(P5ButtonStyle(kind: .secondary, compact: true))
-          .help("将该邮件设为已忽略（可在邮件待办 → 已忽略中恢复）")
-
-        Spacer(minLength: 4)
-
-        Button("↗ 打开原邮件", action: onOpenMail)
-          .buttonStyle(P5ButtonStyle(kind: .quiet, compact: true))
-          .help("通过 message:// 在 Apple Mail 中打开原始邮件")
-      }
-    }
-    .padding(20)
-    .background(Color.white)
-    .overlay(Rectangle().stroke(P5.ink, lineWidth: 1.4))
-    .background(P5.red.offset(x: 5, y: 5))
-    .overlay(alignment: .topLeading) {
-      Rectangle()
-        .fill(P5.ink)
-        .frame(width: 36, height: 7)
-        .rotationEffect(.degrees(-4))
-        .offset(x: 22, y: -3)
-        .accessibilityHidden(true)
-    }
-    .padding(.trailing, 5)
-    .padding(.top, 4)
-    .padding(.bottom, 5)
-    .contextMenu {
-      if let inferred = inferredDue, inferred.isMoreSpecificThanToday() {
-        Button("＋ 添加到待办（\(inferred.smartBadgeLabel())）") {
-          onAddTodo(nil)
-        }
-      } else {
-        Button("＋ 添加到今日待办（默认今天）") {
-          onAddTodo(nil)
-        }
-      }
-      Menu("指定时间添加到待办") {
-        ForEach([ReminderDuePreset.today, .today18, .tomorrow09, .friday18, .nextMonday09, .noDate]) { preset in
-          Button(preset.displayName) {
-            onAddTodo(preset)
           }
+          .buttonStyle(.plain)
+
+          Button("暂不处理", action: onDefer)
+            .buttonStyle(P5ButtonStyle(kind: .primary, compact: true))
+            .help("从刘海收起，保持在「邮件待办 → 暂不处理」供稍后处理")
+
+          Button("忽略", action: onIgnore)
+            .buttonStyle(P5ButtonStyle(kind: .secondary, compact: true))
+            .help("将该邮件设为已忽略（可在邮件待办 → 已忽略中恢复）")
+
+          Spacer(minLength: 4)
+
+          Button("↗ 打开原邮件", action: onOpenMail)
+            .buttonStyle(P5ButtonStyle(kind: .quiet, compact: true))
+            .help("通过 message:// 在 Apple Mail 中打开原始邮件")
         }
       }
-      Divider()
-      Button("暂不处理（收起到邮件待办页）", action: onDefer)
-      Button("设为已忽略", action: onIgnore)
-      Divider()
-      Button("↗ 在 Apple Mail 中打开原邮件", action: onOpenMail)
-      Button("在「邮件待办」页查看详情", action: onOpenInMailPage)
-      Button("复制 message:// 跳转链接") {
-        P5Clipboard.copy(mail.messageURLString)
-      }
-      Button("复制邮件摘要") {
-        P5Clipboard.copy(mail.summary)
-      }
+    }
+    .contextMenu {
+      WorkMailActionMenuContent(
+        record: mail,
+        inferredDue: inferred,
+        onAddTodo: onAddTodo,
+        onDeferFromNotch: onDefer,
+        onIgnore: onIgnore,
+        onOpenOriginalMail: onOpenMail,
+        onOpenInMailPage: onOpenInMailPage
+      )
     }
   }
 }

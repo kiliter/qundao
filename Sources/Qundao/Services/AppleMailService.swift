@@ -85,15 +85,74 @@ extension MailSourceProtocol {
   }
 }
 
+/// 保证对单线程处理 AppleEvent 的 Mail.app 同一时刻最多只有 1 个 `osascript` 子进程在执行，支持取消排队。
+private actor OSAScriptSerialGate {
+  private struct Waiter {
+    let id: UUID
+    let continuation: CheckedContinuation<Void, Error>
+  }
+
+  private var isLocked = false
+  private var waiters: [Waiter] = []
+
+  func withPermit<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+    try await acquire()
+    defer { release() }
+    return try await operation()
+  }
+
+  private func acquire() async throws {
+    try Task.checkCancellation()
+    if !isLocked {
+      isLocked = true
+      return
+    }
+    let waiterID = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        if Task.isCancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        if !isLocked {
+          isLocked = true
+          continuation.resume()
+        } else {
+          waiters.append(Waiter(id: waiterID, continuation: continuation))
+        }
+      }
+    } onCancel: {
+      Task { await self.cancelWaiter(id: waiterID) }
+    }
+  }
+
+  private func cancelWaiter(id: UUID) {
+    if let idx = waiters.firstIndex(where: { $0.id == id }) {
+      let waiter = waiters.remove(at: idx)
+      waiter.continuation.resume(throwing: CancellationError())
+    }
+  }
+
+  private func release() {
+    if waiters.isEmpty {
+      isLocked = false
+    } else {
+      let next = waiters.removeFirst()
+      next.continuation.resume()
+    }
+  }
+}
+
 /// 通过独立 `/usr/bin/osascript` 子进程与 Apple Mail 通信：
 /// 1. 所有外部参数统一走 `on run argv` 传参，彻底杜绝邮件 ID / 账号名导致的 AppleScript 注入；
-/// 2. 在后台线程执行并带严格超时控制，绝不阻塞主线程 UI；
-/// 3. 采用「先按倒序扫元数据并在早于截止时间后提前退出，再按需读取单封正文」的两阶段增量策略。
+/// 2. 经 `OSAScriptSerialGate` 串行限流并在后台线程执行、带严格超时控制，既不阻塞群岛 UI，也不并发冲垮单线程 AppleEvent 的 Mail.app；
+/// 3. 采用 `whose date received >= cutoffDate` 批量过滤与首尾方向自适应截取，消除乱序/升序收件箱早退漏信问题。
 final class AppleMailScriptSource: MailSourceProtocol {
-  private static let recordSeparator = "\u{1E}"
-  private static let unitSeparator = "\u{1F}"
+  static let recordSeparator = "\u{1E}"
+  static let unitSeparator = "\u{1F}"
 
   let timeoutSeconds: TimeInterval
+  private let serialGate = OSAScriptSerialGate()
 
   init(timeoutSeconds: TimeInterval = 25) {
     self.timeoutSeconds = max(3, timeoutSeconds)
@@ -101,18 +160,6 @@ final class AppleMailScriptSource: MailSourceProtocol {
 
   func isMailAppRunning() -> Bool {
     !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.mail").isEmpty
-  }
-
-  func probe() async -> AppleMailProbeResult {
-    guard isMailAppRunning() else { return .notRunning }
-    do {
-      let accounts = try await fetchAccountNames()
-      return .runningAndAuthorized(accounts: accounts)
-    } catch is CancellationError {
-      return .probeFailed("探活已取消")
-    } catch {
-      return Self.classifyProbeError(error)
-    }
   }
 
   func launchMailApp() async -> Bool {
@@ -140,17 +187,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
 
   func fetchAccountNames() async throws -> [String] {
     let raw = try await runOSAScript(script: Self.accountNamesScript, arguments: [])
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return [] }
-    var seen = Set<String>()
-    var names: [String] = []
-    for part in trimmed.components(separatedBy: Self.recordSeparator) {
-      let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !name.isEmpty, seen.insert(name).inserted {
-        names.append(name)
-      }
-    }
-    return names
+    return Self.parseAccountNamesOutput(raw)
   }
 
   func fetchRecentHeaders(
@@ -170,37 +207,79 @@ final class AppleMailScriptSource: MailSourceProtocol {
     args.append(contentsOf: sortedFilter)
 
     let raw = try await runOSAScript(script: Self.recentHeadersScript, arguments: args)
+    return Self.parseRecentHeadersOutput(
+      raw,
+      capturedNow: capturedNow,
+      cutoffDate: cutoffDate,
+      limit: limit
+    )
+  }
+
+  func fetchMessageContent(messageID: String, accountName: String, mailboxName: String) async throws -> String {
+    let normalizedID = MailURLBuilder.normalizeMessageID(messageID)
+    guard !normalizedID.isEmpty else { return "" }
+    let raw = try await runOSAScript(
+      script: Self.messageContentScript,
+      arguments: [normalizedID, accountName, mailboxName, messageID]
+    )
+    return raw.trimmingCharacters(in: CharacterSet.newlines)
+  }
+
+  // MARK: - Internal Parsers (Testable)
+
+  static func parseAccountNamesOutput(_ raw: String) -> [String] {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+    var seen = Set<String>()
+    var names: [String] = []
+    for part in trimmed.components(separatedBy: recordSeparator) {
+      let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !name.isEmpty, seen.insert(name).inserted {
+        names.append(name)
+      }
+    }
+    return names
+  }
+
+  static func parseRecentHeadersOutput(
+    _ raw: String,
+    capturedNow: Date,
+    cutoffDate: Date,
+    limit: Int
+  ) -> [MailHeaderItem] {
+    let clampedLimit = max(1, limit)
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
 
     var items: [MailHeaderItem] = []
     var seenKeys = Set<String>()
 
-    for row in trimmed.components(separatedBy: Self.recordSeparator) where !row.isEmpty {
-      let fields = row.components(separatedBy: Self.unitSeparator)
+    for row in trimmed.components(separatedBy: recordSeparator) where !row.isEmpty {
+      let fields = row.components(separatedBy: unitSeparator)
       guard fields.count >= 6 else { continue }
 
-      let rawMessageID = Self.cleanControlCharacters(fields[0])
+      let rawMessageID = cleanControlCharacters(fields[0])
       let normalizedID = MailURLBuilder.normalizeMessageID(rawMessageID)
       guard !normalizedID.isEmpty else { continue }
 
-      let accountName = Self.cleanControlCharacters(fields[1])
-      let mailboxName = Self.cleanControlCharacters(fields[2])
-      let rawSender = Self.cleanControlCharacters(fields[3])
-      let subject = Self.cleanControlCharacters(fields[4])
+      let accountName = cleanControlCharacters(fields[1])
+      let mailboxName = cleanControlCharacters(fields[2])
+      let rawSender = cleanControlCharacters(fields[3])
+      let subject = cleanControlCharacters(fields[4])
       let ageSec = Int(fields[5].trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
       let receivedAt = capturedNow.addingTimeInterval(-TimeInterval(ageSec))
 
       guard receivedAt >= cutoffDate.addingTimeInterval(-1) else { continue }
 
-      let dedupKey = "\(accountName)|\(normalizedID)"
+      let resolvedAccount = accountName.isEmpty ? "默认邮箱" : accountName
+      let dedupKey = "\(resolvedAccount)|\(normalizedID)"
       guard seenKeys.insert(dedupKey).inserted else { continue }
 
-      let parsedSender = Self.parseSender(rawSender)
+      let parsedSender = parseSender(rawSender)
       items.append(
         MailHeaderItem(
           messageID: normalizedID,
-          accountName: accountName.isEmpty ? "默认邮箱" : accountName,
+          accountName: resolvedAccount,
           mailboxName: mailboxName.isEmpty ? "INBOX" : mailboxName,
           senderName: parsedSender.name,
           senderEmail: parsedSender.email,
@@ -216,32 +295,10 @@ final class AppleMailScriptSource: MailSourceProtocol {
       }
       return lhs.messageID < rhs.messageID
     }
-    if items.count > limit {
-      return Array(items.prefix(limit))
+    if items.count > clampedLimit {
+      return Array(items.prefix(clampedLimit))
     }
     return items
-  }
-
-  func fetchMessageContent(messageID: String, accountName: String, mailboxName: String) async throws -> String {
-    let normalizedID = MailURLBuilder.normalizeMessageID(messageID)
-    guard !normalizedID.isEmpty else { return "" }
-    let raw = try await runOSAScript(
-      script: Self.messageContentScript,
-      arguments: [normalizedID, accountName, mailboxName, messageID]
-    )
-    return raw.trimmingCharacters(in: CharacterSet.newlines)
-  }
-
-  static func openInAppleMail(messageIDOrURL: String) {
-    let trimmed = messageIDOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    if MailURLBuilder.isMailDeepLink(trimmed), let directURL = URL(string: trimmed) {
-      NSWorkspace.shared.open(directURL)
-      return
-    }
-    if let builtURL = MailURLBuilder.buildURL(messageID: trimmed) {
-      NSWorkspace.shared.open(builtURL)
-    }
   }
 
   /// 解析 `"周敏 (财务BP) <zhoumin@corp.example.com>"` 为姓名与邮箱地址。
@@ -299,11 +356,12 @@ final class AppleMailScriptSource: MailSourceProtocol {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  // MARK: - Off-Main-Thread osascript Runner
+  // MARK: - Off-Main-Thread Serialized osascript Runner
 
   private final class ProcessExecutionState: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
+    private var killWorkItem: DispatchWorkItem?
     private var finished = false
     private(set) var timedOut = false
     private(set) var cancelled = false
@@ -326,7 +384,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
         timedOut = true
         return process
       }()
-      Self.terminateProcess(proc)
+      scheduleTerminate(proc)
     }
 
     func markCancelledAndTerminate() {
@@ -337,27 +395,43 @@ final class AppleMailScriptSource: MailSourceProtocol {
         cancelled = true
         return process
       }()
-      Self.terminateProcess(proc)
+      scheduleTerminate(proc)
     }
 
-    func claimCompletion() -> Bool {
+    /// 精确返回当次是否赢得完成权，并在完成时立即取消挂起的 SIGKILL 定时器以释放 Process 引用。
+    func tryClaimCompletion() -> Bool {
       lock.lock()
-      defer { lock.unlock() }
-      guard !finished else { return false }
+      guard !finished else {
+        lock.unlock()
+        return false
+      }
       finished = true
+      let item = killWorkItem
+      killWorkItem = nil
+      process = nil
+      lock.unlock()
+      item?.cancel()
       return true
     }
 
-    private static func terminateProcess(_ proc: Process?) {
+    private func scheduleTerminate(_ proc: Process?) {
       guard let proc, proc.isRunning else { return }
       proc.terminate()
       let pid = proc.processIdentifier
-      if pid > 0 {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
-          if proc.isRunning {
-            _ = kill(pid, SIGKILL)
-          }
+      guard pid > 0 else { return }
+      let work = DispatchWorkItem {
+        if proc.isRunning {
+          _ = kill(pid, SIGKILL)
         }
+      }
+      lock.lock()
+      if !finished {
+        killWorkItem?.cancel()
+        killWorkItem = work
+        lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0, execute: work)
+      } else {
+        lock.unlock()
       }
     }
   }
@@ -381,9 +455,19 @@ final class AppleMailScriptSource: MailSourceProtocol {
   }
 
   private func runOSAScript(script: String, arguments: [String]) async throws -> String {
+    let timeout = self.timeoutSeconds
+    return try await serialGate.withPermit {
+      try await Self.executeOSAScriptProcess(script: script, arguments: arguments, timeout: timeout)
+    }
+  }
+
+  private static func executeOSAScriptProcess(
+    script: String,
+    arguments: [String],
+    timeout: TimeInterval
+  ) async throws -> String {
     let state = ProcessExecutionState()
     let outputBuffer = PipeOutputBuffer()
-    let timeout = self.timeoutSeconds
 
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
@@ -398,7 +482,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
           process.standardError = stderrPipe
 
           guard state.attach(process) else {
-            if state.claimCompletion() {
+            if state.tryClaimCompletion() {
               continuation.resume(throwing: CancellationError())
             }
             return
@@ -418,7 +502,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
           process.terminationHandler = { terminated in
             timeoutItem.cancel()
             ioGroup.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
-              guard state.claimCompletion() else { return }
+              guard state.tryClaimCompletion() else { return }
               if state.cancelled {
                 continuation.resume(throwing: CancellationError())
                 return
@@ -436,7 +520,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
               } else {
                 let errText = String(decoding: stderrData, as: UTF8.self)
                   .trimmingCharacters(in: .whitespacesAndNewlines)
-                continuation.resume(throwing: Self.translateOSAScriptError(errText, status: status))
+                continuation.resume(throwing: translateOSAScriptError(errText, status: status))
               }
             }
           }
@@ -447,7 +531,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
             timeoutItem.cancel()
             ioGroup.leave()
             ioGroup.leave()
-            if state.claimCompletion() {
+            if state.tryClaimCompletion() {
               continuation.resume(throwing: AppFailure.message("无法启动 AppleScript 执行器：\(error.localizedDescription)"))
             }
             return
@@ -471,7 +555,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
     }
   }
 
-  private static func translateOSAScriptError(_ stderr: String, status: Int32) -> Error {
+  static func translateOSAScriptError(_ stderr: String, status: Int32) -> Error {
     let lower = stderr.lowercased()
     if stderr.contains("-1743") || lower.contains("not authorized") {
       return AppFailure.message("未获得控制 Apple Mail 的自动化权限，请在「系统设置 → 隐私与安全性 → 自动化」中允许群岛访问邮件")
@@ -520,6 +604,7 @@ final class AppleMailScriptSource: MailSourceProtocol {
     set us to ASCII character 31
     set rs to ASCII character 30
     set nowDate to (current date)
+    set cutoffDate to nowDate - maxAgeSec
     set rows to {}
     tell application "Mail"
       repeat with acc in every account
@@ -548,37 +633,99 @@ final class AppleMailScriptSource: MailSourceProtocol {
               end repeat
             end if
             if inboxBox is not missing value then
-              set totalCount to count of messages of inboxBox
-              set collected to 0
-              set olderStreak to 0
-              repeat with idx from 1 to totalCount
-                if collected >= perAccLimit then exit repeat
-                try
-                  set msg to message idx of inboxBox
-                  set msgDate to date received of msg
-                  set ageSec to ((nowDate - msgDate) as integer)
-                  if ageSec > maxAgeSec then
-                    set olderStreak to olderStreak + 1
-                    if olderStreak >= 5 then exit repeat
+              set matchedMsgs to {}
+              try
+                set matchedMsgs to (every message of inboxBox whose date received >= cutoffDate)
+              on error
+                set totalCount to count of messages of inboxBox
+                if totalCount > 0 then
+                  set scanCap to perAccLimit * 4
+                  if scanCap < 200 then set scanCap to 200
+                  if scanCap > totalCount then set scanCap to totalCount
+                  set firstDate to date received of message 1 of inboxBox
+                  set lastDate to date received of message totalCount of inboxBox
+                  if lastDate > firstDate then
+                    repeat with idx from totalCount to (totalCount - scanCap + 1) by -1
+                      try
+                        set candidate to message idx of inboxBox
+                        if (date received of candidate) >= cutoffDate then
+                          set end of matchedMsgs to candidate
+                        end if
+                      end try
+                    end repeat
                   else
-                    set olderStreak to 0
-                    set msgID to (message id of msg) as text
-                    if msgID is not "" then
-                      set subj to ""
+                    repeat with idx from 1 to scanCap
                       try
-                        set subj to (subject of msg) as text
+                        set candidate to message idx of inboxBox
+                        if (date received of candidate) >= cutoffDate then
+                          set end of matchedMsgs to candidate
+                        end if
                       end try
-                      set sndr to ""
-                      try
-                        set sndr to (sender of msg) as text
-                      end try
-                      set rowText to msgID & us & accName & us & boxName & us & sndr & us & subj & us & (ageSec as text)
-                      set end of rows to rowText
-                      set collected to collected + 1
-                    end if
+                    end repeat
                   end if
-                end try
-              end repeat
+                end if
+              end try
+              set mCount to count of matchedMsgs
+              if mCount > 0 then
+                set reverseIter to false
+                if mCount > 1 then
+                  try
+                    if (date received of (item mCount of matchedMsgs)) > (date received of (item 1 of matchedMsgs)) then
+                      set reverseIter to true
+                    end if
+                  end try
+                end if
+                set collected to 0
+                if reverseIter then
+                  repeat with mIdx from mCount to 1 by -1
+                    if collected >= perAccLimit then exit repeat
+                    try
+                      set msg to item mIdx of matchedMsgs
+                      set msgID to (message id of msg) as text
+                      if msgID is not "" then
+                        set msgDate to date received of msg
+                        set ageSec to ((nowDate - msgDate) as integer)
+                        if ageSec <= maxAgeSec then
+                          set subj to ""
+                          try
+                            set subj to (subject of msg) as text
+                          end try
+                          set sndr to ""
+                          try
+                            set sndr to (sender of msg) as text
+                          end try
+                          set end of rows to (msgID & us & accName & us & boxName & us & sndr & us & subj & us & (ageSec as text))
+                          set collected to collected + 1
+                        end if
+                      end if
+                    end try
+                  end repeat
+                else
+                  repeat with mIdx from 1 to mCount
+                    if collected >= perAccLimit then exit repeat
+                    try
+                      set msg to item mIdx of matchedMsgs
+                      set msgID to (message id of msg) as text
+                      if msgID is not "" then
+                        set msgDate to date received of msg
+                        set ageSec to ((nowDate - msgDate) as integer)
+                        if ageSec <= maxAgeSec then
+                          set subj to ""
+                          try
+                            set subj to (subject of msg) as text
+                          end try
+                          set sndr to ""
+                          try
+                            set sndr to (sender of msg) as text
+                          end try
+                          set end of rows to (msgID & us & accName & us & boxName & us & sndr & us & subj & us & (ageSec as text))
+                          set collected to collected + 1
+                        end if
+                      end if
+                    end try
+                  end repeat
+                end if
+              end if
             end if
           end if
         end try

@@ -1,0 +1,2542 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>群岛 · 刘海小窗投屏 高保真原型</title>
+<style>
+:root {
+  --red: #e60012;
+  --red-hi: #ff2436;
+  --red-dark: #a8000d;
+  --warn: #ffb800;
+  --ok: #27c95f;
+  --cyan: #22d3ee;
+  --purple: #8b5cf6;
+  --ink: #0e0e10;
+  --dark: #16161a;
+  --panel: #121215;
+  --paper: #f7f5f0;
+  --muted: #8c8c96;
+  --line: rgba(255,255,255,.12);
+  --snap: cubic-bezier(.7, 0, .2, 1);
+  --pop: cubic-bezier(.3, 1.45, .5, 1);
+  --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  --mono: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; user-select: none; }
+body {
+  font: 12.5px/1.45 var(--font);
+  color: var(--paper);
+  background:
+    radial-gradient(960px 620px at 14% 88%, rgba(110, 12, 26, .62) 0, transparent 62%),
+    radial-gradient(880px 580px at 86% 18%, rgba(34, 52, 74, .68) 0, transparent 60%),
+    linear-gradient(160deg, #101217 0%, #15171e 55%, #0e0f13 100%);
+  position: relative;
+}
+
+/* 桌面斜向装饰纹理 */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(126deg, transparent 0 56px, rgba(255,255,255,.018) 56px 57px);
+}
+
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:disabled { opacity: .4; cursor: default; pointer-events: none; }
+input { font: inherit; color: inherit; }
+svg { display: block; flex: none; }
+
+/* ==================== 模拟背景工作窗口（衬托悬浮小窗） ==================== */
+.desktop-stage {
+  position: fixed;
+  inset: 36px 0 56px 0;
+  overflow: hidden;
+  transition: filter .28s ease;
+}
+.bg-workspace {
+  position: absolute;
+  left: 44px;
+  top: 42px;
+  width: min(820px, calc(100vw - 90px));
+  height: min(560px, calc(100vh - 150px));
+  background: rgba(18, 20, 26, .76);
+  border: 1px solid rgba(255,255,255,.09);
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0,0,0,.45);
+  backdrop-filter: blur(18px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: opacity .25s ease, transform .28s var(--snap);
+}
+.bg-workspace.space2 {
+  background: rgba(24, 22, 34, .78);
+  border-color: rgba(139, 92, 246, .24);
+}
+.bg-win-bar {
+  height: 34px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255,255,255,.04);
+  border-bottom: 1px solid rgba(255,255,255,.06);
+  color: rgba(255,255,255,.55);
+  font-size: 11.5px;
+}
+.traffic { display: flex; gap: 6px; margin-right: 6px; }
+.traffic i { width: 10px; height: 10px; border-radius: 50%; display: block; opacity: .75; }
+.traffic i:nth-child(1) { background: #ff5f57; }
+.traffic i:nth-child(2) { background: #febc2e; }
+.traffic i:nth-child(3) { background: #28c840; }
+.space-badge {
+  margin-left: auto;
+  font: 800 10px/1 var(--font);
+  letter-spacing: .8px;
+  padding: 4px 9px;
+  background: rgba(255,255,255,.08);
+  color: #ddd;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+}
+.bg-workspace.space2 .space-badge { background: rgba(139,92,246,.32); color: #e9d5ff; }
+.bg-win-body {
+  flex: 1;
+  padding: 20px 24px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.75;
+  color: rgba(255,255,255,.32);
+  overflow: hidden;
+}
+.bg-win-body .hl { color: rgba(255,255,255,.65); }
+.bg-win-body .kw { color: rgba(230, 0, 18, .65); }
+.bg-win-body .cm { color: rgba(255,255,255,.22); }
+.bg-win-body .str { color: rgba(39, 201, 95, .52); }
+
+/* ==================== 顶部 macOS 菜单栏 ==================== */
+.menubar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 36px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  background: rgba(8, 8, 10, .58);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border-bottom: 1px solid rgba(255,255,255,.06);
+  z-index: 40;
+  font-size: 12.5px;
+  color: rgba(255,255,255,.9);
+}
+.menubar .apple { font-size: 14px; font-weight: 900; }
+.menubar .bold { font-weight: 800; }
+.menubar .dim { color: rgba(255,255,255,.68); }
+.menu-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+}
+/* macOS 系统强制的紫色屏幕共享/录屏状态指示器 */
+.sys-capture-pill {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, .92);
+  color: #fff;
+  font: 700 10.5px/1 var(--font);
+  box-shadow: 0 0 14px rgba(139, 92, 246, .5);
+  cursor: pointer;
+  animation: fadeIn .2s ease;
+}
+.sys-capture-pill.on { display: inline-flex; }
+.sys-capture-pill .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #fff;
+  animation: pulseDot 1.6s ease-in-out infinite;
+}
+@keyframes pulseDot { 50% { opacity: .35; transform: scale(.8); } }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(-2px); } }
+
+/* ==================== P5 动态刘海（还原现有 NotchController + 新增「+」投屏入口） ==================== */
+.island {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  background: #000;
+  overflow: hidden;
+  width: var(--iw, 392px);
+  height: var(--ih, 36px);
+  border-radius: 0 0 var(--ir, 15px) var(--ir, 15px);
+  box-shadow: 0 8px 26px rgba(0,0,0,.48);
+  transition: width .34s var(--snap), height .34s var(--snap), border-radius .28s ease, box-shadow .28s ease;
+}
+.island.open {
+  box-shadow: 0 24px 64px rgba(0,0,0,.72), 0 0 0 1px rgba(255,255,255,.08);
+}
+
+/* 刘海顶部条（收起态可见） */
+.notch-bar {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  cursor: pointer;
+  position: relative;
+  z-index: 4;
+}
+.wing {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cam-gap { width: 158px; flex: none; }
+.spark-emblem {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: #46464c;
+  transition: color .2s;
+}
+.spark-emblem.active { color: var(--red); }
+.compact-pip-badge {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  background: rgba(230, 0, 18, .92);
+  color: #fff;
+  font: 900 9.5px/1 var(--font);
+  transform: skewX(-12deg);
+  letter-spacing: .3px;
+}
+.compact-pip-badge.on { display: inline-flex; }
+.compact-pip-badge > * { transform: skewX(12deg); }
+.compact-pip-badge i {
+  width: 5px; height: 5px; border-radius: 50%; background: #fff;
+  animation: pulseDot 1.3s ease-in-out infinite;
+}
+.bnum {
+  font: 900 italic 13px/1 "Helvetica Neue", sans-serif;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.split-todo {
+  display: inline-flex;
+  align-items: center;
+  font: 900 9.5px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  transform: skewX(-10deg);
+  border: 1px solid rgba(255,255,255,.25);
+  overflow: hidden;
+}
+.split-todo span { padding: 2.5px 5px; display: inline-block; }
+.split-todo span > b { display: inline-block; transform: skewX(10deg); font-weight: 900; }
+.split-todo .t-today { background: var(--red); color: #fff; }
+.split-todo .t-all { background: var(--paper); color: #111; }
+
+/* 刘海展开面板 */
+.notch-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s ease;
+}
+.island.open .notch-panel {
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: .1s;
+}
+
+/* P5 背景装饰 */
+.p5-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.p5-bg .slash {
+  position: absolute;
+  right: -30px;
+  top: -12px;
+  width: 245px;
+  height: 92px;
+  background: var(--red);
+  clip-path: polygon(16% 0, 100% 0, 100% 62%, 0 88%);
+}
+.p5-bg .bar-white {
+  position: absolute;
+  right: 14px;
+  top: 63px;
+  width: 112px;
+  height: 4px;
+  background: #fff;
+  transform: rotate(-6deg);
+}
+.p5-bg .dots {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, rgba(255,255,255,.07) 1.1px, transparent 1.4px) 0 0/8px 8px;
+  -webkit-mask: linear-gradient(200deg, #000 0, transparent 52%);
+  mask: linear-gradient(200deg, #000 0, transparent 52%);
+}
+.p5-bg .stripe {
+  position: absolute;
+  left: -30px;
+  bottom: 24px;
+  width: 170px;
+  height: 170px;
+  background: repeating-linear-gradient(-55deg, rgba(230,0,18,.14) 0 6px, transparent 6px 16px);
+  clip-path: polygon(0 28%, 100% 0, 68% 100%, 0 100%);
+}
+.notch-panel > *:not(.p5-bg) { position: relative; z-index: 2; }
+
+/* 头部区 */
+.n-head {
+  height: 66px;
+  padding: 6px 14px 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ransom { display: flex; align-items: flex-end; gap: 2px; }
+.ransom i {
+  font-style: normal;
+  font-weight: 900;
+  line-height: 1;
+  padding: 3px 4px;
+  display: inline-block;
+}
+.ransom i:nth-child(1) { background: #fff; color: #000; font-size: 17px; transform: rotate(-6deg); }
+.ransom i:nth-child(2) { background: #000; color: #fff; font-size: 14px; transform: rotate(4deg) translateY(-2px); outline: 1.8px solid #fff; }
+.ransom i:nth-child(3) { background: var(--red); color: #fff; font-size: 18px; transform: rotate(-3deg) translateY(1px); }
+.ransom i:nth-child(4) { background: #fff; color: var(--red); font-size: 15px; transform: rotate(7deg); font-family: "Songti SC", serif; }
+
+.burst {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.burst svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.burst b {
+  position: relative;
+  font: 900 italic 14px/1 "Helvetica Neue", sans-serif;
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+}
+
+.n-head-right {
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.n-tool-row { display: flex; align-items: center; gap: 4px; }
+
+/* 斜切工具按钮 */
+.p5-ib {
+  height: 22px;
+  min-width: 26px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: #000;
+  color: #fff;
+  font: 900 11px/1 var(--font);
+  clip-path: polygon(10% 0, 100% 0, 90% 100%, 0 100%);
+  transition: background .14s, color .14s, transform .14s;
+}
+.p5-ib:hover, .p5-ib.on { background: #fff; color: #000; }
+
+/* 核心亮点：刘海「+」新建小窗投屏入口按钮 */
+.p5-ib.add-cast {
+  min-width: 30px;
+  padding: 0 9px;
+  background: #000;
+  color: #fff;
+  position: relative;
+  box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.85);
+}
+.p5-ib.add-cast .plus-icon {
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+}
+.p5-ib.add-cast .cast-hint {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: .3px;
+}
+.p5-ib.add-cast:hover,
+.p5-ib.add-cast.picker-open {
+  background: #fff;
+  color: var(--red);
+  transform: translateY(-1px);
+}
+.p5-ib.add-cast.has-active::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  top: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.p5-allread {
+  height: 22px;
+  padding: 0 11px;
+  background: #000;
+  color: #fff;
+  font: 900 10.5px/1 var(--font);
+  letter-spacing: .8px;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+  transition: background .14s, color .14s;
+}
+.p5-allread:hover { background: #fff; color: var(--red); }
+
+/* 状态条 */
+.n-status {
+  margin: 2px 14px 8px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.state-plate {
+  height: 26px;
+  padding: 0 14px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: #fff;
+  color: #000;
+  clip-path: polygon(0 0, 100% 0, 95% 100%, 2.5% 100%);
+}
+.state-plate b { font: 900 12px/1 var(--font); letter-spacing: .8px; }
+.state-plate small { font-size: 10px; color: #444; }
+.pipe { display: flex; gap: 2px; margin-left: auto; }
+.chev {
+  height: 21px;
+  padding: 0 10px 0 12px;
+  display: grid;
+  place-items: center;
+  font: 800 9.5px/1 var(--font);
+  color: #777;
+  background: #1d1d1f;
+  clip-path: polygon(0 0, 86% 0, 100% 50%, 86% 100%, 0 100%, 14% 50%);
+}
+.chev:first-child { padding-left: 9px; clip-path: polygon(0 0, 86% 0, 100% 50%, 86% 100%, 0 100%); }
+
+/* 活跃投屏小窗快捷管理条（有小窗时才出现在刘海中） */
+.active-pip-strip {
+  display: none;
+  margin: 0 14px 8px;
+  padding: 6px 8px;
+  background: rgba(255,255,255,.045);
+  border: 1px solid rgba(255,255,255,.1);
+  border-left: 3px solid var(--red);
+  flex-direction: column;
+  gap: 6px;
+}
+.active-pip-strip.on { display: flex; }
+.pip-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+}
+.pip-strip-head .tag {
+  background: var(--red);
+  color: #fff;
+  font: 900 9.5px/1 var(--font);
+  padding: 3px 6px;
+  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
+}
+.pip-strip-head .cnt {
+  color: rgba(255,255,255,.65);
+  font-weight: 700;
+}
+.pip-strip-head .actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.mini-link-btn {
+  padding: 2.5px 7px;
+  font: 800 9.5px/1 var(--font);
+  background: rgba(255,255,255,.08);
+  color: #e5e5e8;
+  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
+  transition: background .12s, color .12s;
+}
+.mini-link-btn:hover { background: #fff; color: #000; }
+.mini-link-btn.danger:hover { background: var(--red); color: #fff; }
+.pip-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px 3px 7px;
+  background: #1a1a1f;
+  border: 1px solid rgba(255,255,255,.12);
+  font-size: 10.5px;
+  color: #f3f3f6;
+  cursor: pointer;
+  transition: border-color .14s, background .14s;
+}
+.pip-chip:hover { border-color: var(--red); background: #23232a; }
+.pip-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+.pip-chip .dot.paused { background: #777; }
+.pip-chip .dot.warn { background: var(--warn); }
+.pip-chip .x {
+  width: 15px; height: 15px;
+  display: grid; place-items: center;
+  color: #888;
+  font-size: 11px;
+  font-weight: 900;
+  margin-left: 2px;
+}
+.pip-chip .x:hover { color: #fff; background: var(--red); }
+
+/* 战术分页栏 */
+.n-tabs {
+  height: 36px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid rgba(255,255,255,.1);
+}
+.ntab {
+  padding: 5px 10px;
+  font: 900 10.5px/1 var(--font);
+  background: #1a1a1c;
+  color: #bbb;
+  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
+}
+.ntab.on { background: var(--red); color: #fff; }
+.ntab.today { background: var(--red); color: #fff; border: 1px solid rgba(255,255,255,.3); }
+.ntab.pending { background: var(--paper); color: #111; }
+
+/* 关注流卡片（保留真实氛围，简洁两张） */
+.n-list {
+  padding: 10px 16px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.focus-card {
+  position: relative;
+  padding: 10px 14px;
+  color: #111;
+}
+.focus-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--paper);
+  transform: skewX(-4deg);
+  box-shadow: 4px 4px 0 var(--red);
+}
+.focus-card > * { position: relative; }
+.fc-top { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.fc-av {
+  width: 24px; height: 24px;
+  display: grid; place-items: center;
+  background: #000; color: #fff;
+  font: 900 11px/1 var(--font);
+  clip-path: polygon(10% 0, 100% 6%, 90% 100%, 0 92%);
+}
+.fc-name { font: 900 12px/1 var(--font); }
+.fc-num { font: 900 italic 10px/1 "Helvetica Neue", sans-serif; background: var(--red); color: #fff; padding: 2px 6px; transform: skewX(-12deg); }
+.fc-time { margin-left: auto; font: 800 italic 10px/1 "Helvetica Neue", sans-serif; color: #666; }
+.fc-text { font-size: 11.2px; line-height: 1.5; color: #222; }
+
+/* 底栏 */
+.n-foot {
+  height: 36px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  border-top: 2px solid #1b1b1d;
+  font-size: 10.5px;
+  color: #9a9aa2;
+}
+.n-foot .open-main {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 11px;
+  background: var(--red);
+  color: #fff;
+  font: 900 10.5px/1 var(--font);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
+}
+.n-foot .open-main:hover { background: #fff; color: var(--red); }
+
+/* ==================== 「选择投屏 App / 窗口」弹窗（紧贴刘海弹出，P5 风格） ==================== */
+.picker-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, .42);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 54px;
+}
+.picker-backdrop.open { display: flex; animation: fadeIn .16s ease; }
+
+.picker-modal {
+  width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - 126px);
+  background: #101014;
+  border: 1.5px solid rgba(255,255,255,.16);
+  box-shadow: 10px 10px 0 var(--red), 0 28px 80px rgba(0,0,0,.78);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  animation: modalSlam .24s var(--snap);
+}
+@keyframes modalSlam {
+  from { opacity: 0; transform: translateY(-14px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+
+.picker-head {
+  position: relative;
+  padding: 14px 18px 12px;
+  background: #0a0a0d;
+  border-bottom: 1px solid rgba(255,255,255,.1);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow: hidden;
+}
+.picker-head::before {
+  content: "";
+  position: absolute;
+  right: -24px;
+  top: -10px;
+  width: 210px;
+  height: 76px;
+  background: var(--red);
+  clip-path: polygon(22% 0, 100% 0, 100% 100%, 0 100%);
+  opacity: .92;
+  pointer-events: none;
+}
+.picker-head > * { position: relative; z-index: 1; }
+.picker-title-wrap { display: flex; flex-direction: column; gap: 3px; }
+.picker-title-row { display: flex; align-items: center; gap: 8px; }
+.picker-badge {
+  background: var(--red);
+  color: #fff;
+  font: 900 10px/1 var(--font);
+  padding: 4px 8px;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+  letter-spacing: .8px;
+}
+.picker-title {
+  font: 900 16px/1.1 var(--font);
+  color: #fff;
+  letter-spacing: .4px;
+}
+.picker-sub {
+  font-size: 11px;
+  color: #9e9ea8;
+}
+.picker-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.picker-head-btn {
+  height: 26px;
+  padding: 0 10px;
+  background: #000;
+  color: #fff;
+  font: 800 11px/1 var(--font);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+  transition: background .12s, color .12s;
+}
+.picker-head-btn:hover { background: #fff; color: #000; }
+
+/* 换源提示条（当从已有小窗点“换源”进入时显示） */
+.swap-banner {
+  display: none;
+  padding: 7px 18px;
+  background: rgba(230, 0, 18, .18);
+  border-bottom: 1px solid rgba(230, 0, 18, .45);
+  font-size: 11.5px;
+  color: #ffd7db;
+  align-items: center;
+  gap: 8px;
+}
+.swap-banner.on { display: flex; }
+.swap-banner b { color: #fff; }
+
+/* 搜索与筛选栏 */
+.picker-toolbar {
+  padding: 10px 18px;
+  background: #141419;
+  border-bottom: 1px solid rgba(255,255,255,.08);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.search-box {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #0b0b0e;
+  border: 1px solid rgba(255,255,255,.14);
+  padding: 0 10px;
+  height: 32px;
+}
+.search-box:focus-within { border-color: var(--red); }
+.search-box input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-size: 12px;
+  color: #fff;
+}
+.search-box input::placeholder { color: #666670; }
+.filter-pills { display: flex; gap: 5px; }
+.fpill {
+  height: 26px;
+  padding: 0 10px;
+  font: 800 10.5px/1 var(--font);
+  background: #1d1d24;
+  color: #aaaab4;
+  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
+  transition: background .12s, color .12s;
+}
+.fpill:hover { background: #2c2c35; color: #fff; }
+.fpill.on { background: var(--red); color: #fff; }
+
+/* 录屏权限未授权警戒态 */
+.perm-panel {
+  display: none;
+  padding: 20px 18px;
+}
+.perm-panel.on { display: block; }
+.hazard-card {
+  background: #111114;
+  border: 1.5px solid var(--warn);
+  box-shadow: 5px 5px 0 var(--warn);
+  overflow: hidden;
+}
+.hazard-stripe {
+  height: 6px;
+  background: repeating-linear-gradient(-55deg, var(--warn) 0 8px, #111 8px 16px);
+}
+.hazard-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hazard-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 900 14px/1.2 var(--font);
+  color: #fff;
+}
+.hazard-title .tag {
+  background: var(--warn);
+  color: #000;
+  font-size: 10px;
+  padding: 3px 7px;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+}
+.hazard-desc {
+  font-size: 12px;
+  line-height: 1.65;
+  color: #c8c8d0;
+}
+.hazard-steps {
+  background: rgba(255, 184, 0, .08);
+  border-left: 3px solid var(--warn);
+  padding: 9px 12px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: #eaeaf0;
+}
+.hazard-actions { display: flex; gap: 8px; margin-top: 4px; }
+.btn-warn {
+  height: 30px;
+  padding: 0 14px;
+  background: var(--warn);
+  color: #000;
+  font: 900 11.5px/1 var(--font);
+  clip-path: polygon(6% 0, 100% 0, 94% 100%, 0 100%);
+}
+.btn-warn:hover { background: #ffd24c; }
+.btn-ghost {
+  height: 30px;
+  padding: 0 14px;
+  background: #23232a;
+  color: #fff;
+  font: 800 11.5px/1 var(--font);
+  clip-path: polygon(6% 0, 100% 0, 94% 100%, 0 100%);
+}
+.btn-ghost:hover { background: #fff; color: #000; }
+
+/* 窗口列表体 */
+.picker-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.app-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #d6d6de;
+}
+.app-group-title .app-ico {
+  width: 20px; height: 20px;
+  border-radius: 5px;
+  display: grid; place-items: center;
+  font-size: 11px; font-weight: 900; color: #fff;
+}
+.app-group-title .cnt {
+  font-size: 10px;
+  color: #7d7d88;
+  font-weight: 700;
+}
+.app-group-title .whole-app-btn {
+  margin-left: auto;
+  font: 800 10px/1 var(--font);
+  padding: 4px 8px;
+  background: rgba(255,255,255,.06);
+  color: #b8b8c4;
+  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
+}
+.app-group-title .whole-app-btn:hover { background: var(--red); color: #fff; }
+
+.win-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.win-card {
+  background: #17171d;
+  border: 1px solid rgba(255,255,255,.1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: transform .15s var(--snap), border-color .15s, box-shadow .15s;
+  position: relative;
+}
+.win-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--red);
+  box-shadow: 4px 4px 0 var(--red);
+}
+.win-card.minimized {
+  border-color: rgba(255, 184, 0, .4);
+  opacity: .88;
+}
+.win-card.minimized:hover {
+  border-color: var(--warn);
+  box-shadow: 4px 4px 0 var(--warn);
+}
+.win-thumb {
+  height: 102px;
+  background: #0b0c10;
+  position: relative;
+  overflow: hidden;
+  border-bottom: 1px solid rgba(255,255,255,.07);
+}
+.win-thumb canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.win-thumb-badges {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.wbadge {
+  font: 900 9.5px/1 var(--font);
+  padding: 3px 6px;
+  background: rgba(0,0,0,.78);
+  color: #e4e4ec;
+  border: 1px solid rgba(255,255,255,.15);
+}
+.wbadge.live { background: var(--red); color: #fff; border-color: transparent; }
+.wbadge.warn { background: var(--warn); color: #000; border-color: transparent; }
+.wbadge.size { margin-left: auto; font-family: var(--mono); font-weight: 700; font-size: 9px; color: #b4b4c0; }
+
+.win-card-hover-cta {
+  position: absolute;
+  inset: 0;
+  background: rgba(14, 14, 18, .62);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity .15s;
+}
+.win-card:hover .win-card-hover-cta { opacity: 1; }
+.cta-pill {
+  padding: 6px 14px;
+  background: var(--red);
+  color: #fff;
+  font: 900 11.5px/1 var(--font);
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+  box-shadow: 3px 3px 0 #000;
+}
+.win-card.minimized .cta-pill { background: var(--warn); color: #000; }
+
+.win-meta {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.win-title {
+  font: 800 12px/1.25 var(--font);
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.win-sub {
+  font-size: 10.5px;
+  color: #8a8a96;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.win-sub .warn-txt { color: var(--warn); font-weight: 700; }
+
+/* 弹窗底部默认配置栏 */
+.picker-foot {
+  padding: 10px 18px;
+  background: #0b0b0e;
+  border-top: 1px solid rgba(255,255,255,.1);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #b4b4be;
+}
+.def-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.def-toggle input { accent-color: var(--red); cursor: pointer; }
+.picker-foot .note {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: #7c7c88;
+}
+
+/* ==================== 悬浮投屏小窗（PiP Window — 能力全覆盖） ==================== */
+.pip-window {
+  position: fixed;
+  background: #070709;
+  border: 1px solid rgba(255,255,255,.22);
+  border-radius: 10px;
+  box-shadow: 0 18px 50px rgba(0,0,0,.62), 0 0 0 1px rgba(0,0,0,.8);
+  overflow: hidden;
+  transition: box-shadow .18s ease, border-color .18s ease, opacity .18s ease;
+  min-width: 240px;
+  min-height: 150px;
+}
+.pip-window.pinned {
+  border-color: rgba(230, 0, 18, .55);
+}
+.pip-window.flash {
+  box-shadow: 0 0 0 3px var(--red), 0 22px 60px rgba(230, 0, 18, .45);
+}
+.pip-window.hidden-in-space {
+  opacity: 0 !important;
+  pointer-events: none;
+  transform: scale(.96);
+}
+
+/* 置顶时角落极微弱状态指示（不悬停也几乎零干扰） */
+.pip-pin-corner {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 12px;
+  height: 12px;
+  background: var(--red);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 4;
+  transition: opacity .15s;
+}
+.pip-window.pinned .pip-pin-corner { opacity: .88; }
+.pip-window:hover .pip-pin-corner { opacity: 0; }
+
+/* 画面画布区：纯显示画面、无控制交互 */
+.pip-canvas-wrap {
+  position: absolute;
+  inset: 0;
+  background: #050507;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+.pip-canvas-wrap:active { cursor: grabbing; }
+.pip-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+/* 异常状态覆盖层（暂停 / 最小化 / 已关闭） */
+.pip-state-overlay {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+  background: rgba(8, 8, 11, .76);
+  backdrop-filter: blur(5px);
+  z-index: 5;
+}
+.pip-state-overlay.on { display: flex; }
+.pip-state-overlay.paused {
+  background: rgba(8, 8, 11, .34);
+  backdrop-filter: none;
+  justify-content: flex-start;
+  padding-top: 46px;
+  pointer-events: none;
+}
+.state-tag {
+  padding: 4px 10px;
+  font: 900 10.5px/1 var(--font);
+  letter-spacing: .8px;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+}
+.state-tag.paused { background: rgba(0,0,0,.82); color: #fff; border: 1px solid rgba(255,255,255,.25); }
+.state-tag.warn { background: var(--warn); color: #000; }
+.state-tag.err { background: var(--red); color: #fff; }
+.state-msg { font-size: 11.5px; color: #e4e4ec; max-width: 260px; line-height: 1.5; }
+.state-btns { display: flex; gap: 7px; margin-top: 2px; }
+.state-btn {
+  padding: 5px 11px;
+  font: 900 10.5px/1 var(--font);
+  background: #fff;
+  color: #000;
+  clip-path: polygon(7% 0, 100% 0, 93% 100%, 0 100%);
+}
+.state-btn.primary { background: var(--red); color: #fff; }
+.state-btn.warn { background: var(--warn); color: #000; }
+.state-btn:hover { filter: brightness(1.1); }
+
+/* 悬停顶部控制栏 */
+.pip-top-hud {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 36px;
+  padding: 0 8px 0 10px;
+  background: linear-gradient(180deg, rgba(6,6,9,.92) 0%, rgba(6,6,9,.68) 72%, transparent 100%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity .16s ease, transform .16s ease;
+  z-index: 8;
+  cursor: grab;
+}
+.pip-top-hud:active { cursor: grabbing; }
+.pip-window:hover .pip-top-hud,
+.pip-window.hud-locked .pip-top-hud {
+  opacity: 1;
+  transform: none;
+}
+.live-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 8px var(--red);
+  flex: none;
+}
+.live-dot.paused { background: #888; box-shadow: none; }
+.live-dot.warn { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.pip-app-ico {
+  width: 16px; height: 16px; border-radius: 4px;
+  display: grid; place-items: center;
+  font: 900 9px/1 var(--font); color: #fff; flex: none;
+}
+.pip-win-name {
+  font: 800 11px/1 var(--font);
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 3px rgba(0,0,0,.9);
+}
+.pip-fps-tag {
+  font: 700 9.5px/1 var(--mono);
+  color: rgba(255,255,255,.62);
+  flex: none;
+}
+.pip-top-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.hud-btn {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(20, 20, 26, .78);
+  border: 1px solid rgba(255,255,255,.14);
+  color: #e4e4ec;
+  font: 800 10px/1 var(--font);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.hud-btn:hover { background: #fff; color: #000; border-color: #fff; }
+.hud-btn.on-red { background: var(--red); color: #fff; border-color: var(--red); }
+.hud-btn.on-cyan { background: rgba(34, 211, 238, .24); color: #a5f3fc; border-color: rgba(34, 211, 238, .65); }
+.hud-btn.close:hover { background: var(--red); color: #fff; border-color: var(--red); }
+
+/* 悬停底部浮动胶囊控制条 */
+.pip-bottom-hud {
+  position: absolute;
+  left: 8px;
+  right: 22px;
+  bottom: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(12, 12, 16, .88);
+  border: 1px solid rgba(255,255,255,.14);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity .16s ease, transform .16s ease;
+  z-index: 8;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.pip-window:hover .pip-bottom-hud,
+.pip-window.hud-locked .pip-bottom-hud {
+  opacity: 1;
+  transform: none;
+}
+.alpha-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: #c8c8d4;
+  min-width: 0;
+  flex: 1;
+}
+.alpha-wrap input[type="range"] {
+  width: 68px;
+  min-width: 44px;
+  accent-color: var(--red);
+  cursor: pointer;
+}
+.alpha-val {
+  font: 700 9.5px/1 var(--mono);
+  width: 28px;
+  color: #fff;
+}
+.hud-sep { width: 1px; height: 14px; background: rgba(255,255,255,.14); flex: none; }
+
+/* 右下角缩放抓手 */
+.pip-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  z-index: 10;
+  opacity: .35;
+  transition: opacity .15s;
+}
+.pip-window:hover .pip-resize-handle { opacity: 1; }
+.pip-resize-handle::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid var(--red);
+  border-bottom: 2px solid var(--red);
+}
+
+/* ==================== 底部原型演示控制台 ==================== */
+.demo-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: rgba(12, 12, 16, .88);
+  border: 1px solid rgba(255,255,255,.16);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 12px 34px rgba(0,0,0,.55);
+  max-width: calc(100vw - 24px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.demo-label {
+  font: 900 10px/1 var(--font);
+  color: #fff;
+  background: var(--red);
+  padding: 4px 7px;
+  clip-path: polygon(8% 0, 100% 0, 92% 100%, 0 100%);
+  letter-spacing: .5px;
+}
+.demo-btn {
+  height: 24px;
+  padding: 0 9px;
+  background: rgba(255,255,255,.08);
+  color: #e6e6ee;
+  font: 700 10.5px/1 var(--font);
+  border: 1px solid rgba(255,255,255,.1);
+  transition: background .12s, color .12s, border-color .12s;
+  white-space: nowrap;
+}
+.demo-btn:hover { background: #fff; color: #000; border-color: #fff; }
+.demo-btn.on { background: var(--red); color: #fff; border-color: var(--red); }
+.demo-btn.warn { background: var(--warn); color: #000; border-color: var(--warn); font-weight: 900; }
+
+/* Toast 提示 */
+.toast {
+  position: fixed;
+  right: 18px;
+  top: 48px;
+  z-index: 160;
+  padding: 8px 14px;
+  background: #0d0d11;
+  border: 1.5px solid var(--red);
+  box-shadow: 4px 4px 0 var(--red);
+  color: #fff;
+  font: 800 11.5px/1.3 var(--font);
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition: opacity .18s, transform .18s var(--snap);
+}
+.toast.show { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+
+<!-- ==================== 顶部 macOS 菜单栏 ==================== -->
+<header class="menubar">
+  <span class="apple"></span>
+  <span class="bold">群岛</span>
+  <span class="dim">文件</span>
+  <span class="dim">编辑</span>
+  <span class="dim">窗口</span>
+  <span class="dim">帮助</span>
+  <div class="menu-right">
+    <button id="sysCapturePill" class="sys-capture-pill" title="macOS ScreenCaptureKit 采集时系统会强制在菜单栏显示紫色状态图标">
+      <span class="dot"></span>
+      <span>群岛正在共享窗口画面</span>
+    </button>
+    <span class="dim" id="menuSpaceIndicator">桌面 1</span>
+    <span class="dim">周二 12:10</span>
+  </div>
+</header>
+
+<!-- ==================== 模拟背景工作桌面 ==================== -->
+<main class="desktop-stage" id="desktopStage">
+  <section class="bg-workspace" id="bgWorkspace">
+    <div class="bg-win-bar">
+      <div class="traffic"><i></i><i></i><i></i></div>
+      <span id="bgWinTitle">Cursor — Qundao / Sources / Qundao / Services / WindowMirrorService.swift</span>
+      <span class="space-badge" id="bgSpaceBadge">桌面空间 1 · 正在办公</span>
+    </div>
+    <div class="bg-win-body" id="bgWinBody">
+      <div><span class="cm">// 你正在主窗口专心写代码或写文档，右侧/角落悬浮着 1~N 个实时投屏小窗</span></div>
+      <div><span class="cm">// 小窗仅显示画面、不抢键盘焦点，即使目标 App 被盖在后台也能实时刷新</span></div>
+      <div>&nbsp;</div>
+      <div><span class="kw">import</span> <span class="hl">ScreenCaptureKit</span></div>
+      <div><span class="kw">import</span> <span class="hl">AppKit</span></div>
+      <div>&nbsp;</div>
+      <div><span class="kw">@MainActor final class</span> <span class="hl">WindowMirrorSession</span> {</div>
+      <div>&nbsp;&nbsp;<span class="kw">let</span> filter = <span class="hl">SCContentFilter</span>(desktopIndependentWindow: targetWindow)</div>
+      <div>&nbsp;&nbsp;<span class="kw">var</span> config = <span class="hl">SCStreamConfiguration</span>()</div>
+      <div>&nbsp;&nbsp;<span class="cm">// 零拷贝 IOSurface 直出，按小窗当前像素尺寸动态下采样，低 CPU 占用</span></div>
+      <div>&nbsp;&nbsp;config.capturesAudio = <span class="kw">false</span></div>
+      <div>&nbsp;&nbsp;config.minimumFrameInterval = <span class="hl">CMTime</span>(value: 1, timescale: 30)</div>
+      <div>&nbsp;&nbsp;<span class="cm">// 提示：点击顶部刘海右上角「+」即可新建或再开多个小窗</span></div>
+      <div>}</div>
+    </div>
+  </section>
+</main>
+
+<!-- ==================== P5 动态刘海（唯一投屏入口） ==================== -->
+<aside class="island open" id="island" style="--iw:508px;--ih:438px;--ir:22px">
+  <!-- 收起态顶条 -->
+  <div class="notch-bar" id="notchBar" title="点击展开或收起刘海">
+    <div class="wing">
+      <svg class="spark-emblem active" viewBox="0 0 20 20" fill="currentColor">
+        <path d="M10 1L12.3 7.7L19 10L12.3 12.3L10 19L7.7 12.3L1 10L7.7 7.7Z"/>
+      </svg>
+      <span class="compact-pip-badge" id="compactPipBadge"><i></i><span id="compactPipText">投屏 2</span></span>
+    </div>
+    <div class="cam-gap"></div>
+    <div class="wing">
+      <span class="bnum">3</span>
+      <span class="split-todo">
+        <span class="t-today"><b>今 2</b></span>
+        <span class="t-all"><b>待 5</b></span>
+      </span>
+    </div>
+  </div>
+
+  <!-- 展开面板 -->
+  <div class="notch-panel">
+    <div class="p5-bg">
+      <div class="slash"></div>
+      <div class="bar-white"></div>
+      <div class="dots"></div>
+      <div class="stripe"></div>
+    </div>
+
+    <!-- 头部：完全还原现有刘海 + 右上角新增「+」按钮 -->
+    <div class="n-head">
+      <div class="ransom" aria-label="需要关注"><i>需</i><i>要</i><i>关</i><i>注</i></div>
+      <div class="burst">
+        <svg viewBox="0 0 44 44">
+          <polygon points="22,2 26,11 35,6 32,16 42,18 34,24 40,33 30,31 28,41 21,34 13,40 14,30 4,29 11,22 5,13 15,14 16,4 22,10"
+                   fill="#000" stroke="#fff" stroke-width="1.8"/>
+        </svg>
+        <b>3</b>
+      </div>
+      <span class="split-todo" style="font-size:10px">
+        <span class="t-today"><b>今 2</b></span>
+        <span class="t-all"><b>待 5</b></span>
+      </span>
+
+      <div class="n-head-right">
+        <div class="n-tool-row">
+          <!-- ★ 唯一入口：刘海「+」新建投屏小窗 -->
+          <button class="p5-ib add-cast" id="btnAddCast" title="新建小窗投屏（选择正在运行的 App / 窗口）">
+            <span class="plus-icon">＋</span>
+            <span class="cast-hint">投屏</span>
+          </button>
+          <button class="p5-ib on" id="btnPinNotch" title="固定 / 取消固定刘海">📌</button>
+          <button class="p5-ib" id="btnCollapseNotch" title="收起刘海">▲</button>
+        </div>
+        <button class="p5-allread" id="btnAllRead">一键已阅</button>
+      </div>
+    </div>
+
+    <!-- 状态条 -->
+    <div class="n-status">
+      <div class="state-plate">
+        <b>空闲</b>
+        <small>全部处理完毕 · 12:04</small>
+      </div>
+      <div class="pipe">
+        <span class="chev">缓冲中</span>
+        <span class="chev">Jev 判断</span>
+        <span class="chev">AI摘要</span>
+      </div>
+    </div>
+
+    <!-- ★ 活跃投屏小窗快捷条（仅当有小窗在运行时出现，0 个时自动隐藏） -->
+    <div class="active-pip-strip" id="activePipStrip">
+      <div class="pip-strip-head">
+        <span class="tag">小窗投屏中</span>
+        <span class="cnt" id="pipStripCount">2 个窗口实时画面</span>
+        <div class="actions">
+          <button class="mini-link-btn" id="btnStripAdd">＋ 再开一个</button>
+          <button class="mini-link-btn danger" id="btnStripCloseAll">全部关闭</button>
+        </div>
+      </div>
+      <div class="pip-chips" id="pipChips"></div>
+    </div>
+
+    <!-- 战术分页栏 -->
+    <div class="n-tabs">
+      <button class="ntab on">关注流 3</button>
+      <button class="ntab today">🔥 今日必做 2</button>
+      <button class="ntab pending">📋 待办 5</button>
+    </div>
+
+    <!-- 关注流示例卡片 -->
+    <div class="n-list">
+      <div class="focus-card">
+        <div class="fc-top">
+          <span class="fc-av">产</span>
+          <span class="fc-name">核心研发同步群</span>
+          <span class="fc-num">2</span>
+          <span class="fc-time">12:02</span>
+        </div>
+        <div class="fc-text">@你 灰度发布包已就绪，请看下监控大盘延迟曲线并确认是否放量。</div>
+      </div>
+      <div class="focus-card">
+        <div class="fc-top">
+          <span class="fc-av">设</span>
+          <span class="fc-name">群岛视觉走查</span>
+          <span class="fc-num">1</span>
+          <span class="fc-time">11:48</span>
+        </div>
+        <div class="fc-text">刘海「+」小窗投屏交互稿已更新，建议确认多开小窗的悬停工具条。</div>
+      </div>
+    </div>
+
+    <!-- 底栏 -->
+    <div class="n-foot">
+      <span>2 个群 · 3 条待关注 · 今日待办 2</span>
+      <button class="open-main" onclick="showToast('点击打开群岛主窗口')">打开主窗口 ▶</button>
+    </div>
+  </div>
+</aside>
+
+<!-- ==================== 点击「+」弹出的 App / 窗口选择框 ==================== -->
+<div class="picker-backdrop" id="pickerBackdrop">
+  <section class="picker-modal" role="dialog" aria-label="选择投屏窗口">
+    <div class="picker-head">
+      <div class="picker-title-wrap">
+        <div class="picker-title-row">
+          <span class="picker-badge" id="pickerBadge">NEW CAST</span>
+          <h2 class="picker-title" id="pickerTitle">选择要投屏的 App / 窗口</h2>
+        </div>
+        <div class="picker-sub">仅显示实时画面 · 不拦截鼠标键盘 · 支持同时多开多个独立小窗</div>
+      </div>
+      <div class="picker-head-actions">
+        <button class="picker-head-btn" id="btnRefreshWindows" title="重新扫描运行中的窗口">↻ 刷新</button>
+        <button class="picker-head-btn" id="btnClosePicker" title="关闭选择框 (Esc)">✕</button>
+      </div>
+    </div>
+
+    <!-- 换源模式横幅 -->
+    <div class="swap-banner" id="swapBanner">
+      <span>正在为小窗 <b id="swapTargetLabel">Terminal</b> 更换投屏目标，点击任意窗口即原地切换画面</span>
+      <button class="mini-link-btn" style="margin-left:auto" id="btnCancelSwap">改为新建小窗</button>
+    </div>
+
+    <!-- 搜索与筛选 -->
+    <div class="picker-toolbar" id="pickerToolbar">
+      <div class="search-box">
+        <span style="color:#777">🔍</span>
+        <input id="winSearch" type="text" placeholder="搜索运行中的 App 名称或窗口标题…（如 Chrome、终端、Xcode）">
+      </div>
+      <div class="filter-pills">
+        <button class="fpill on" data-filter="all">全部窗口</button>
+        <button class="fpill" data-filter="bg">后台运行</button>
+        <button class="fpill" data-filter="active">正在投屏</button>
+      </div>
+    </div>
+
+    <!-- 权限未授权时的 P5 警戒引导面板 -->
+    <div class="perm-panel" id="permPanel">
+      <div class="hazard-card">
+        <div class="hazard-stripe"></div>
+        <div class="hazard-body">
+          <div class="hazard-title">
+            <span class="tag">需要系统权限</span>
+            <span>尚未授予「录屏与系统录音」权限</span>
+          </div>
+          <div class="hazard-desc">
+            群岛通过 macOS 原生 ScreenCaptureKit 枚举运行中的 App 窗口并实时投屏到小窗。<strong>只采集所选窗口画面用于本地显示，不录制音频、不保存录像、不上传任何数据。</strong>
+          </div>
+          <div class="hazard-steps">
+            1. 点击下方「打开系统设置」，进入「隐私与安全性 → 录屏与系统录音」<br>
+            2. 打开 <b>群岛</b> 开关（若首次授权，系统可能提示重新打开群岛生效）<br>
+            3. 返回这里点击「重新检测权限」即可直接选择窗口投屏
+          </div>
+          <div class="hazard-actions">
+            <button class="btn-warn" id="btnOpenSysSettings">打开系统设置 →</button>
+            <button class="btn-ghost" id="btnGrantSim">已授权，重新检测（演示通过）</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 窗口列表 -->
+    <div class="picker-body" id="pickerBody"></div>
+
+    <!-- 新小窗默认配置 -->
+    <div class="picker-foot" id="pickerFoot">
+      <label class="def-toggle"><input type="checkbox" id="defPin" checked> 新小窗默认置顶</label>
+      <label class="def-toggle"><input type="checkbox" id="defAllSpaces" checked> 跨桌面空间跟随</label>
+      <label class="def-toggle"><input type="checkbox" id="defHoverOpaque" checked> 半透明时悬停恢复 100%</label>
+      <span class="note">提示：被最小化的窗口无法刷新，保持后台即可</span>
+    </div>
+  </section>
+</div>
+
+<!-- ==================== 动态悬浮投屏小窗容器 ==================== -->
+<div id="pipLayer"></div>
+
+<!-- ==================== 底部原型场景控制台 ==================== -->
+<footer class="demo-dock" aria-label="原型演示控制台">
+  <span class="demo-label">原型演示</span>
+  <button class="demo-btn" id="demoToggleNotch">收起 / 展开刘海</button>
+  <button class="demo-btn on" id="demoOpenPicker">点击刘海「+」选窗</button>
+  <button class="demo-btn" id="demoTogglePerm">模拟未授权录屏</button>
+  <button class="demo-btn" id="demoPresetMulti">一键 3 窗多开演示</button>
+  <button class="demo-btn" id="demoToggleSpace">切换桌面空间 (当前: 桌面1)</button>
+  <button class="demo-btn" id="demoSimMin">模拟窗口最小化</button>
+  <button class="demo-btn" id="demoSimClose">模拟目标 App 退出</button>
+  <button class="demo-btn" id="demoRecoverAll">恢复全部画面</button>
+</footer>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ==================== 模拟运行中的 App & 窗口数据 ====================
+const MOCK_WINDOWS = [
+  {
+    id: 'w-chrome-grafana',
+    appName: 'Google Chrome',
+    appShort: 'Ch',
+    appColor: '#1a73e8',
+    title: 'Grafana · 生产集群延迟与 QPS 监控',
+    size: '1440 × 860',
+    aspect: 16 / 10,
+    status: 'background',
+    scene: 'grafana'
+  },
+  {
+    id: 'w-chrome-pr',
+    appName: 'Google Chrome',
+    appShort: 'Ch',
+    appColor: '#1a73e8',
+    title: 'GitHub Actions · release-v0.6.0 流水线',
+    size: '1360 × 820',
+    aspect: 16 / 10,
+    status: 'background',
+    scene: 'ci'
+  },
+  {
+    id: 'w-terminal',
+    appName: 'Terminal',
+    appShort: '>_',
+    appColor: '#1f2937',
+    title: 'zsh — swift build -c release (Qundao)',
+    size: '1080 × 640',
+    aspect: 16 / 10,
+    status: 'background',
+    scene: 'terminal'
+  },
+  {
+    id: 'w-meeting',
+    appName: '腾讯会议',
+    appShort: '会',
+    appColor: '#006eff',
+    title: '产品评审周会 · 屏幕共享中 (14人)',
+    size: '1280 × 720',
+    aspect: 16 / 9,
+    status: 'active',
+    scene: 'meeting'
+  },
+  {
+    id: 'w-wechat',
+    appName: '微信',
+    appShort: '微',
+    appColor: '#07c160',
+    title: '线上值班响应群 (实时滚动)',
+    size: '960 × 700',
+    aspect: 4 / 3,
+    status: 'background',
+    scene: 'wechat'
+  },
+  {
+    id: 'w-figma',
+    appName: 'Figma',
+    appShort: 'Fg',
+    appColor: '#a259ff',
+    title: 'Qundao Design System v2.4',
+    size: '1512 × 940',
+    aspect: 16 / 10,
+    status: 'minimized',
+    scene: 'figma'
+  }
+];
+
+// ==================== 全局原型状态 ====================
+const state = {
+  notchOpen: true,
+  notchPinned: true,
+  pickerOpen: false,
+  swapSessionId: null,
+  hasPermission: true,
+  filter: 'all',
+  query: '',
+  currentSpace: 1,
+  nextZ: 60,
+  nextId: 1,
+  sessions: [] // { id, winId, x, y, w, h, pinned, allSpaces, opacity, hoverOpaque, lockAspect, fps, paused, anomaly: null|'minimized'|'closed', z }
+};
+
+const $ = sel => document.querySelector(sel);
+const island = $('#island');
+const pickerBackdrop = $('#pickerBackdrop');
+const pipLayer = $('#pipLayer');
+let toastTimer = null;
+
+function showToast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+// ==================== 刘海展开 / 收起 & 状态同步 ====================
+function syncNotchUI() {
+  const activeCount = state.sessions.length;
+  const stripOn = activeCount > 0;
+  $('#activePipStrip').classList.toggle('on', stripOn);
+  $('#compactPipBadge').classList.toggle('on', stripOn);
+  $('#compactPipText').textContent = `投屏 ${activeCount}`;
+  $('#sysCapturePill').classList.toggle('on', activeCount > 0);
+  $('#btnAddCast').classList.toggle('has-active', stripOn);
+  $('#btnAddCast').classList.toggle('picker-open', state.pickerOpen);
+
+  if (state.notchOpen) {
+    island.classList.add('open');
+    const h = stripOn ? 488 : 422;
+    island.style.setProperty('--iw', '508px');
+    island.style.setProperty('--ih', h + 'px');
+    island.style.setProperty('--ir', '22px');
+  } else {
+    island.classList.remove('open');
+    island.style.setProperty('--iw', stripOn ? '436px' : '372px');
+    island.style.setProperty('--ih', '36px');
+    island.style.setProperty('--ir', '15px');
+  }
+
+  // 更新刘海内活跃投屏小窗条
+  $('#pipStripCount').textContent = `${activeCount} 个悬浮小窗运行中`;
+  const chipsEl = $('#pipChips');
+  chipsEl.innerHTML = '';
+  state.sessions.forEach(s => {
+    const w = MOCK_WINDOWS.find(item => item.id === s.winId) || MOCK_WINDOWS[0];
+    const chip = document.createElement('div');
+    chip.className = 'pip-chip';
+    const dotCls = s.anomaly ? 'warn' : (s.paused ? 'paused' : '');
+    chip.innerHTML = `
+      <span class="dot ${dotCls}"></span>
+      <span style="max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${w.appName} · ${w.title.split('·')[0].trim()}</span>
+      <button class="x" title="关闭该小窗">×</button>
+    `;
+    chip.addEventListener('click', (e) => {
+      if (e.target.classList.contains('x')) {
+        e.stopPropagation();
+        closeSession(s.id);
+        return;
+      }
+      focusSessionWindow(s.id);
+    });
+    chipsEl.appendChild(chip);
+  });
+}
+
+function toggleNotch(force) {
+  state.notchOpen = typeof force === 'boolean' ? force : !state.notchOpen;
+  syncNotchUI();
+}
+
+// ==================== 选窗弹窗逻辑 ====================
+function openPicker(swapSessionId = null) {
+  state.swapSessionId = swapSessionId;
+  state.pickerOpen = true;
+  pickerBackdrop.classList.add('open');
+  if (swapSessionId) {
+    const s = state.sessions.find(x => x.id === swapSessionId);
+    const w = s ? MOCK_WINDOWS.find(item => item.id === s.winId) : null;
+    $('#pickerBadge').textContent = 'SWAP SOURCE';
+    $('#pickerTitle').textContent = '切换当前小窗的投屏窗口';
+    $('#swapTargetLabel').textContent = w ? `${w.appName} · ${w.title}` : '当前小窗';
+    $('#swapBanner').classList.add('on');
+  } else {
+    $('#pickerBadge').textContent = 'NEW CAST';
+    $('#pickerTitle').textContent = '选择要投屏的 App / 窗口';
+    $('#swapBanner').classList.remove('on');
+  }
+  renderPicker();
+  syncNotchUI();
+}
+
+function closePicker() {
+  state.pickerOpen = false;
+  state.swapSessionId = null;
+  pickerBackdrop.classList.remove('open');
+  syncNotchUI();
+}
+
+function renderPicker() {
+  const permOn = !state.hasPermission;
+  $('#permPanel').classList.toggle('on', permOn);
+  $('#pickerToolbar').style.display = permOn ? 'none' : 'flex';
+  $('#pickerBody').style.display = permOn ? 'none' : 'flex';
+  $('#pickerFoot').style.display = permOn ? 'none' : 'flex';
+  if (permOn) return;
+
+  const q = state.query.trim().toLowerCase();
+  const activeIds = new Set(state.sessions.map(s => s.winId));
+
+  const filtered = MOCK_WINDOWS.filter(w => {
+    if (state.filter === 'bg' && w.status !== 'background') return false;
+    if (state.filter === 'active' && !activeIds.has(w.id)) return false;
+    if (q && !(w.appName.toLowerCase().includes(q) || w.title.toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  const body = $('#pickerBody');
+  body.innerHTML = '';
+
+  if (filtered.length === 0) {
+    body.innerHTML = `<div style="padding:36px 0;text-align:center;color:#7e7e8a">没有匹配的运行中窗口，请尝试清空搜索词或点击右上角「刷新」</div>`;
+    return;
+  }
+
+  // 按 App 分组
+  const groups = new Map();
+  filtered.forEach(w => {
+    if (!groups.has(w.appName)) groups.set(w.appName, []);
+    groups.get(w.appName).push(w);
+  });
+
+  groups.forEach((wins, appName) => {
+    const first = wins[0];
+    const sec = document.createElement('div');
+    sec.innerHTML = `
+      <div class="app-group-title">
+        <span class="app-ico" style="background:${first.appColor}">${first.appShort}</span>
+        <span>${appName}</span>
+        <span class="cnt">${wins.length} 个可投屏窗口</span>
+        <button class="whole-app-btn" title="投屏该 App 的主窗口">投屏整个 App</button>
+      </div>
+      <div class="win-grid"></div>
+    `;
+    sec.querySelector('.whole-app-btn').addEventListener('click', () => handlePickWindow(first));
+    const grid = sec.querySelector('.win-grid');
+
+    wins.forEach(w => {
+      const isCasting = activeIds.has(w.id);
+      const isMin = w.status === 'minimized';
+      const card = document.createElement('div');
+      card.className = 'win-card' + (isMin ? ' minimized' : '');
+      card.innerHTML = `
+        <div class="win-thumb">
+          <canvas width="300" height="160" data-thumb-scene="${w.scene}"></canvas>
+          <div class="win-thumb-badges">
+            ${isCasting ? '<span class="wbadge live">投屏中</span>' : ''}
+            ${isMin ? '<span class="wbadge warn">已最小化 ⚠</span>' : `<span class="wbadge">${w.status === 'active' ? '前台活跃' : '后台可直投'}</span>`}
+            <span class="wbadge size">${w.size}</span>
+          </div>
+          <div class="win-card-hover-cta">
+            <span class="cta-pill">${state.swapSessionId ? '切换到此窗口' : (isMin ? '还原并开小窗' : '投屏到悬浮小窗')}</span>
+          </div>
+        </div>
+        <div class="win-meta">
+          <div class="win-title">${w.title}</div>
+          <div class="win-sub">
+            ${isMin ? '<span class="warn-txt">窗口最小化后画面会暂停，点击将先还原窗口</span>' : `<span>实时帧画面 · 遮挡不影响更新</span>`}
+          </div>
+        </div>
+      `;
+      card.addEventListener('click', () => handlePickWindow(w));
+      grid.appendChild(card);
+    });
+
+    body.appendChild(sec);
+  });
+
+  // 绘制一次缩略图
+  body.querySelectorAll('canvas[data-thumb-scene]').forEach(cv => {
+    drawScene(cv, cv.dataset.thumbScene, performance.now() / 1000, true);
+  });
+}
+
+function handlePickWindow(win) {
+  if (state.swapSessionId) {
+    const s = state.sessions.find(x => x.id === state.swapSessionId);
+    if (s) {
+      s.winId = win.id;
+      s.anomaly = win.status === 'minimized' ? 'minimized' : null;
+      s.paused = false;
+      renderAllPips();
+      syncNotchUI();
+      showToast(`已切换小窗画面 → ${win.appName}`);
+    }
+    closePicker();
+    return;
+  }
+
+  // 创建新小窗（智能错位排布，方便多开）
+  const idx = state.sessions.length;
+  const w = 360;
+  const h = Math.round(w / win.aspect);
+  const startX = Math.max(40, Math.min(window.innerWidth - w - 36, window.innerWidth - w - 36 - (idx % 3) * 34));
+  const startY = Math.max(54, Math.min(window.innerHeight - h - 76, 86 + (idx % 3) * 190));
+
+  const session = {
+    id: 'pip-' + (state.nextId++),
+    winId: win.id,
+    x: startX,
+    y: startY,
+    w,
+    h,
+    pinned: $('#defPin').checked,
+    allSpaces: $('#defAllSpaces').checked,
+    opacity: 1,
+    hoverOpaque: $('#defHoverOpaque').checked,
+    lockAspect: true,
+    fps: 30,
+    paused: false,
+    anomaly: win.status === 'minimized' ? 'minimized' : null,
+    z: ++state.nextZ
+  };
+  state.sessions.push(session);
+  renderAllPips();
+  syncNotchUI();
+  closePicker();
+  // 新建完自动收起刘海以便看清桌面小窗
+  if (state.notchOpen && !state.notchPinned) toggleNotch(false);
+  showToast(win.status === 'minimized'
+    ? `已开启「${win.appName}」小窗（检测到目标最小化，点击可还原）`
+    : `已开启「${win.appName}」实时投屏小窗`);
+}
+
+// ==================== 渲染与管理所有悬浮投屏小窗 ====================
+function closeSession(id) {
+  state.sessions = state.sessions.filter(s => s.id !== id);
+  renderAllPips();
+  syncNotchUI();
+  showToast('已关闭投屏小窗并释放采集流');
+}
+
+function focusSessionWindow(id) {
+  const s = state.sessions.find(x => x.id === id);
+  if (!s) return;
+  s.z = ++state.nextZ;
+  const el = document.querySelector(`.pip-window[data-id="${id}"]`);
+  if (el) {
+    el.style.zIndex = s.z;
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 900);
+  }
+}
+
+function renderAllPips() {
+  pipLayer.innerHTML = '';
+  state.sessions.forEach(s => {
+    const win = MOCK_WINDOWS.find(item => item.id === s.winId) || MOCK_WINDOWS[0];
+    const el = document.createElement('div');
+    el.className = 'pip-window' + (s.pinned ? ' pinned' : '');
+    if (state.currentSpace === 2 && !s.allSpaces) {
+      el.classList.add('hidden-in-space');
+    }
+    el.dataset.id = s.id;
+    el.style.left = s.x + 'px';
+    el.style.top = s.y + 'px';
+    el.style.width = s.w + 'px';
+    el.style.height = s.h + 'px';
+    el.style.zIndex = s.pinned ? (s.z + 20) : s.z;
+    el.style.opacity = s.opacity;
+
+    const dotCls = s.anomaly ? 'warn' : (s.paused ? 'paused' : '');
+    let overlayHTML = '';
+    let overlayCls = '';
+    if (s.anomaly === 'minimized') {
+      overlayCls = 'on';
+      overlayHTML = `
+        <span class="state-tag warn">窗口已最小化</span>
+        <div class="state-msg">macOS 在窗口最小化时会停止刷新画面。保持在后台即可继续实时投屏。</div>
+        <div class="state-btns">
+          <button class="state-btn warn" data-act="restore-min">一键还原原窗口</button>
+          <button class="state-btn" data-act="swap">换其他窗口</button>
+        </div>
+      `;
+    } else if (s.anomaly === 'closed') {
+      overlayCls = 'on';
+      overlayHTML = `
+        <span class="state-tag err">目标窗口已关闭</span>
+        <div class="state-msg">${win.appName} 窗口已退出，ScreenCaptureKit 采集流已自动停止。</div>
+        <div class="state-btns">
+          <button class="state-btn primary" data-act="swap">重新选择窗口</button>
+          <button class="state-btn" data-act="close">关闭小窗</button>
+        </div>
+      `;
+    } else if (s.paused) {
+      overlayCls = 'on paused';
+      overlayHTML = `<span class="state-tag paused">⏸ 画面已暂停定格</span>`;
+    }
+
+    el.innerHTML = `
+      <div class="pip-pin-corner"></div>
+      <div class="pip-canvas-wrap">
+        <canvas width="560" height="350"></canvas>
+      </div>
+      <div class="pip-state-overlay ${overlayCls}">${overlayHTML}</div>
+
+      <!-- 悬停顶部控制栏 -->
+      <div class="pip-top-hud">
+        <span class="live-dot ${dotCls}"></span>
+        <span class="pip-app-ico" style="background:${win.appColor}">${win.appShort}</span>
+        <span class="pip-win-name" title="${win.appName} — ${win.title}">${win.appName} · ${win.title}</span>
+        <span class="pip-fps-tag">${s.paused ? '0fps' : s.fps + 'fps'}</span>
+        <div class="pip-top-actions">
+          <button class="hud-btn ${s.pinned ? 'on-red' : ''}" data-act="pin" title="置顶悬浮锁定（开启时始终浮在最前）">📌</button>
+          <button class="hud-btn ${s.allSpaces ? 'on-cyan' : ''}" data-act="spaces" title="跨桌面空间跟随（切换 Space 或全屏时仍可见）">跨屏</button>
+          <button class="hud-btn" data-act="swap" title="更换当前小窗的投屏窗口">换源</button>
+          <button class="hud-btn" data-act="jump" title="切回原 App 窗口">↗</button>
+          <button class="hud-btn close" data-act="close" title="关闭此投屏小窗">✕</button>
+        </div>
+      </div>
+
+      <!-- 悬停底部胶囊控制条 -->
+      <div class="pip-bottom-hud">
+        <button class="hud-btn ${s.paused ? 'on-red' : ''}" data-act="pause" title="暂停 / 恢复画面刷新">${s.paused ? '▶ 恢复' : '⏸ 暂停'}</button>
+        <div class="hud-sep"></div>
+        <div class="alpha-wrap" title="拖动调节小窗透明度">
+          <span>透明</span>
+          <input type="range" min="30" max="100" value="${Math.round(s.opacity * 100)}" data-act="alpha">
+          <span class="alpha-val">${Math.round(s.opacity * 100)}%</span>
+        </div>
+        <div class="hud-sep"></div>
+        <button class="hud-btn ${s.lockAspect ? 'on-red' : ''}" data-act="aspect" title="锁定原窗口纵横比">🔒比例</button>
+        <button class="hud-btn" data-act="fps" title="切换采集帧率（15省电 / 30标准 / 60流畅）">${s.fps}fps</button>
+        <button class="hud-btn" data-act="size-preset" title="快速切换小窗尺寸档位">大小</button>
+      </div>
+
+      <!-- 右下角缩放抓手 -->
+      <div class="pip-resize-handle" title="拖拽调整小窗大小"></div>
+    `;
+
+    // 半透明时鼠标悬停自动恢复 100% 清晰可见
+    el.addEventListener('mouseenter', () => {
+      if (s.hoverOpaque && s.opacity < 1) el.style.opacity = '1';
+    });
+    el.addEventListener('mouseleave', () => {
+      el.style.opacity = String(s.opacity);
+    });
+
+    // 点击抬高窗口层级
+    el.addEventListener('mousedown', () => {
+      s.z = ++state.nextZ;
+      el.style.zIndex = s.pinned ? (s.z + 20) : s.z;
+    });
+
+    // 按钮事件
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      if (act === 'alpha') return;
+      e.stopPropagation();
+
+      if (act === 'close') closeSession(s.id);
+      else if (act === 'pin') {
+        s.pinned = !s.pinned;
+        renderAllPips();
+        showToast(s.pinned ? '已开启始终置顶' : '已取消置顶（回归普通窗口层）');
+      } else if (act === 'spaces') {
+        s.allSpaces = !s.allSpaces;
+        renderAllPips();
+        showToast(s.allSpaces ? '已开启跨桌面空间跟随' : '仅留在当前桌面空间（可点击底部「切换桌面空间」验证）');
+      } else if (act === 'swap') {
+        openPicker(s.id);
+      } else if (act === 'jump') {
+        showToast(`已跳转并激活原窗口：${win.appName} — ${win.title}`);
+      } else if (act === 'pause') {
+        s.paused = !s.paused;
+        renderAllPips();
+        syncNotchUI();
+      } else if (act === 'aspect') {
+        s.lockAspect = !s.lockAspect;
+        if (s.lockAspect) s.h = Math.round(s.w / win.aspect);
+        renderAllPips();
+        showToast(s.lockAspect ? '已锁定原窗口纵横比' : '已切换为自由缩放比例');
+      } else if (act === 'fps') {
+        const order = [15, 30, 60];
+        s.fps = order[(order.indexOf(s.fps) + 1) % order.length];
+        renderAllPips();
+        showToast(`采集帧率已切换为 ${s.fps}fps`);
+      } else if (act === 'size-preset') {
+        const widths = [280, 380, 500];
+        const nextW = widths.find(v => v > s.w + 15) || widths[0];
+        s.w = nextW;
+        s.h = Math.round(nextW / win.aspect);
+        renderAllPips();
+      } else if (act === 'restore-min') {
+        s.anomaly = null;
+        win.status = 'background';
+        renderAllPips();
+        syncNotchUI();
+        showToast(`已还原「${win.appName}」窗口，画面恢复实时投屏`);
+      }
+    });
+
+    // 透明度滑块
+    const slider = el.querySelector('input[data-act="alpha"]');
+    const alphaText = el.querySelector('.alpha-val');
+    slider.addEventListener('mousedown', e => e.stopPropagation());
+    slider.addEventListener('input', e => {
+      const val = Number(e.target.value);
+      s.opacity = val / 100;
+      alphaText.textContent = val + '%';
+      el.style.opacity = String(s.opacity);
+    });
+
+    // 拖拽移动小窗
+    const startDrag = (e) => {
+      if (e.target.closest('button, input, .pip-resize-handle')) return;
+      e.preventDefault();
+      const ox = e.clientX - s.x;
+      const oy = e.clientY - s.y;
+      const onMove = (ev) => {
+        s.x = Math.max(8, Math.min(window.innerWidth - s.w - 8, ev.clientX - ox));
+        s.y = Math.max(40, Math.min(window.innerHeight - s.h - 60, ev.clientY - oy));
+        el.style.left = s.x + 'px';
+        el.style.top = s.y + 'px';
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+    el.querySelector('.pip-top-hud').addEventListener('mousedown', startDrag);
+    el.querySelector('.pip-canvas-wrap').addEventListener('mousedown', startDrag);
+
+    // 拖拽右下角缩放
+    el.querySelector('.pip-resize-handle').addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const sx = e.clientX, sy = e.clientY;
+      const sw = s.w, sh = s.h;
+      const onMove = (ev) => {
+        let nw = Math.max(240, Math.min(720, sw + (ev.clientX - sx)));
+        let nh = s.lockAspect ? Math.round(nw / win.aspect) : Math.max(150, Math.min(520, sh + (ev.clientY - sy)));
+        s.w = nw;
+        s.h = nh;
+        el.style.width = nw + 'px';
+        el.style.height = nh + 'px';
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    pipLayer.appendChild(el);
+    // 立即绘制一帧避免空白
+    drawScene(el.querySelector('canvas'), win.scene, performance.now() / 1000, false);
+  });
+}
+
+// ==================== 拟真实时画面渲染（Canvas 动画模拟不同 App 画面） ====================
+function drawScene(canvas, scene, t, isThumb) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  if (scene === 'grafana') {
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(0, 0, W, H);
+    // 顶部栏
+    ctx.fillStyle = '#161b22';
+    ctx.fillRect(0, 0, W, 28);
+    ctx.fillStyle = '#58a6ff';
+    ctx.font = 'bold 11px -apple-system, sans-serif';
+    ctx.fillText('Grafana · 生产 API 集群 · Live 5s', 12, 18);
+    ctx.fillStyle = '#27c95f';
+    ctx.fillText('● 99.98% SLA', W - 92, 18);
+
+    // 指标卡
+    const qps = Math.round(12480 + Math.sin(t * 2.1) * 420);
+    const p99 = (42 + Math.cos(t * 1.7) * 5.4).toFixed(1);
+    const cards = [
+      { label: 'QPS', val: qps.toLocaleString(), col: '#38bdf8' },
+      { label: 'P99 延迟', val: p99 + ' ms', col: '#27c95f' },
+      { label: '错误率', val: '0.02%', col: '#ffb800' }
+    ];
+    cards.forEach((c, i) => {
+      const x = 12 + i * ((W - 36) / 3 + 6);
+      const cw = (W - 36) / 3;
+      ctx.fillStyle = '#161b22';
+      ctx.fillRect(x, 38, cw, 54);
+      ctx.fillStyle = '#8b949e';
+      ctx.font = '10px -apple-system, sans-serif';
+      ctx.fillText(c.label, x + 10, 56);
+      ctx.fillStyle = c.col;
+      ctx.font = 'bold 17px Menlo, monospace';
+      ctx.fillText(c.val, x + 10, 80);
+    });
+
+    // 实时动态折线图
+    const gx = 12, gy = 104, gw = W - 24, gh = H - 116;
+    ctx.fillStyle = '#131820';
+    ctx.fillRect(gx, gy, gw, gh);
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      const y = gy + (gh / 4) * i;
+      ctx.beginPath(); ctx.moveTo(gx, y); ctx.lineTo(gx + gw, y); ctx.stroke();
+    }
+    // 曲线 1
+    ctx.beginPath();
+    for (let i = 0; i <= 48; i++) {
+      const px = gx + (gw * i) / 48;
+      const v = 0.45 + 0.22 * Math.sin(i * 0.28 + t * 2.2) + 0.1 * Math.cos(i * 0.7 - t * 1.3);
+      const py = gy + gh * (1 - v);
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // 曲线 2
+    ctx.beginPath();
+    for (let i = 0; i <= 48; i++) {
+      const px = gx + (gw * i) / 48;
+      const v = 0.25 + 0.12 * Math.sin(i * 0.35 + t * 1.5 + 1.2);
+      const py = gy + gh * (1 - v);
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = '#e60012';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  else if (scene === 'terminal') {
+    ctx.fillStyle = '#0c0d10';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#1b1d24';
+    ctx.fillRect(0, 0, W, 24);
+    ctx.fillStyle = '#9ca3af';
+    ctx.font = '11px Menlo, monospace';
+    ctx.fillText('zhangjialin@Mac — swift build -c release', 12, 16);
+
+    const lines = [
+      ['[1/6] Compiling QundaoCore SummaryCoordinator.swift', '#9ca3af'],
+      ['[2/6] Compiling QundaoCore AlphaClient.swift', '#9ca3af'],
+      ['[3/6] Compiling Qundao NotchController.swift', '#93c5fd'],
+      ['[4/6] Compiling Qundao WindowMirrorService.swift', '#93c5fd'],
+      ['[5/6] Linking Qundao (arm64-apple-macosx14.0)', '#fde047'],
+      ['✓ Build complete! (14.28s)', '#27c95f'],
+      ['→ codesign --force --sign D01BDF06... dist/群岛.app', '#e5e7eb'],
+      ['✓ valid on disk · satisfies Designated Requirement', '#27c95f'],
+      ['→ Running XCTest suite (148 tests)...', '#f472b6']
+    ];
+    const step = Math.floor(t * 1.4) % lines.length;
+    ctx.font = (isThumb ? '10px' : '12px') + ' Menlo, monospace';
+    for (let i = 0; i < lines.length; i++) {
+      const idx = (i + step) % lines.length;
+      const y = 46 + i * (isThumb ? 15 : 26);
+      if (y > H - 28) break;
+      ctx.fillStyle = lines[idx][1];
+      ctx.fillText(lines[idx][0], 14, y);
+    }
+    // 底部进度条
+    const pct = (t * 0.16) % 1;
+    ctx.fillStyle = '#1f2937';
+    ctx.fillRect(14, H - 22, W - 28, 8);
+    ctx.fillStyle = '#27c95f';
+    ctx.fillRect(14, H - 22, (W - 28) * pct, 8);
+  }
+  else if (scene === 'meeting') {
+    ctx.fillStyle = '#11141b';
+    ctx.fillRect(0, 0, W, H);
+    // 共享 PPT 主画面
+    ctx.fillStyle = '#1b2230';
+    ctx.fillRect(14, 14, W - 120, H - 56);
+    ctx.fillStyle = '#e60012';
+    ctx.fillRect(28, 30, 64, 6);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 16px -apple-system, sans-serif';
+    ctx.fillText('Q4 桌面效率工具演进路线', 28, 62);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '12px -apple-system, sans-serif';
+    ctx.fillText('• 刘海实时关注流 + 邮件待办闭环', 28, 94);
+    ctx.fillText('• 原生 ScreenCaptureKit 悬浮投屏小窗', 28, 118);
+    ctx.fillText('• 零拷贝渲染，后台遮挡持续更新', 28, 142);
+
+    // 右侧参会人缩略格
+    const names = ['主讲人 · 林', '研发 · 陈', '设计 · 苏'];
+    names.forEach((n, i) => {
+      const rx = W - 96, ry = 14 + i * 74;
+      if (ry + 64 > H - 40) return;
+      ctx.fillStyle = i === 0 ? '#1e293b' : '#181c24';
+      ctx.fillRect(rx, ry, 82, 64);
+      if (i === 0) {
+        ctx.strokeStyle = '#27c95f';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(rx + 1, ry + 1, 80, 62);
+      }
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '10px -apple-system, sans-serif';
+      ctx.fillText(n, rx + 8, ry + 54);
+    });
+
+    // 底部发言动态声波
+    ctx.fillStyle = '#0b0d12';
+    ctx.fillRect(0, H - 32, W, 32);
+    ctx.fillStyle = '#27c95f';
+    for (let i = 0; i < 16; i++) {
+      const bh = 4 + Math.abs(Math.sin(t * 5 + i * 0.7)) * 14;
+      ctx.fillRect(16 + i * 6, H - 16 - bh / 2, 3.5, bh);
+    }
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '11px -apple-system, sans-serif';
+    ctx.fillText('正在发言：主讲人 · 林（已静音观看）', 124, H - 12);
+  }
+  else if (scene === 'ci') {
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#161b22';
+    ctx.fillRect(0, 0, W, 32);
+    ctx.fillStyle = '#f0f6fc';
+    ctx.font = 'bold 12px -apple-system, sans-serif';
+    ctx.fillText('GitHub Actions · release-v0.6.0 #418', 14, 21);
+
+    const jobs = [
+      { name: 'Lint & Format', st: 'done', dur: '18s' },
+      { name: 'Unit Tests (QundaoCore)', st: 'done', dur: '42s' },
+      { name: 'Build Universal App', st: 'run', dur: Math.floor(20 + (t * 3) % 40) + 's' },
+      { name: 'Notarize & Package', st: 'wait', dur: '--' }
+    ];
+    jobs.forEach((j, i) => {
+      const y = 48 + i * 56;
+      if (y + 44 > H) return;
+      ctx.fillStyle = '#161b22';
+      ctx.fillRect(16, y, W - 32, 44);
+      ctx.fillStyle = j.st === 'done' ? '#27c95f' : (j.st === 'run' ? '#ffb800' : '#484f58');
+      ctx.beginPath(); ctx.arc(34, y + 22, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f0f6fc';
+      ctx.font = 'bold 12px -apple-system, sans-serif';
+      ctx.fillText(j.name, 50, y + 26);
+      ctx.fillStyle = '#8b949e';
+      ctx.font = '11px Menlo, monospace';
+      ctx.fillText(j.dur, W - 64, y + 26);
+    });
+  }
+  else if (scene === 'wechat') {
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#222227';
+    ctx.fillRect(0, 0, W, 30);
+    ctx.fillStyle = '#f4f4f5';
+    ctx.font = 'bold 12px -apple-system, sans-serif';
+    ctx.fillText('线上值班响应群 (38)', 14, 19);
+
+    const msgs = [
+      { who: '运维-张', txt: '华东节点流量切换完成，目前负载正常', me: false },
+      { who: '后端-李', txt: '缓存命中率回到 99.2%，可以继续观察 10 分钟', me: false },
+      { who: '我', txt: '收到，我在小窗盯一下监控曲线', me: true },
+      { who: '测试-周', txt: '核心下单链路回归全部 PASS ✓', me: false }
+    ];
+    const pulse = Math.floor(t * 0.6) % 2;
+    msgs.forEach((m, i) => {
+      const y = 44 + i * 58;
+      if (y + 46 > H) return;
+      ctx.fillStyle = '#a1a1aa';
+      ctx.font = '10px -apple-system, sans-serif';
+      ctx.fillText(m.who, m.me ? W - 60 : 16, y + 10);
+      ctx.fillStyle = m.me ? '#16a34a' : '#2a2a32';
+      const bw = Math.min(W - 60, m.txt.length * 12 + 24);
+      const bx = m.me ? W - bw - 16 : 16;
+      ctx.fillRect(bx, y + 16, bw, 30);
+      ctx.fillStyle = '#fff';
+      ctx.font = '11.5px -apple-system, sans-serif';
+      ctx.fillText(m.txt, bx + 10, y + 35);
+    });
+    if (pulse) {
+      ctx.fillStyle = '#07c160';
+      ctx.fillRect(16, H - 18, 6, 6);
+      ctx.fillStyle = '#86efac';
+      ctx.font = '10px -apple-system, sans-serif';
+      ctx.fillText('对方正在输入…', 28, H - 12);
+    }
+  }
+  else {
+    // Figma
+    ctx.fillStyle = '#1e1e1e';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#2c2c2c';
+    ctx.fillRect(0, 0, W, 26);
+    ctx.fillStyle = '#ddd';
+    ctx.font = '11px -apple-system, sans-serif';
+    ctx.fillText('Figma · Qundao Design System v2.4', 12, 17);
+    ctx.strokeStyle = '#a259ff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(36, 52, W - 72, H - 84);
+    ctx.fillStyle = '#e60012';
+    ctx.fillRect(54, 72, 120, 36);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 13px -apple-system, sans-serif';
+    ctx.fillText('P5 组件规范', 70, 95);
+    ctx.fillStyle = '#444';
+    ctx.fillRect(54, 122, W - 108, 16);
+    ctx.fillRect(54, 148, (W - 108) * 0.72, 16);
+  }
+}
+
+// 统一驱动实时画面帧循环
+let lastTick = 0;
+function animLoop(now) {
+  const t = now / 1000;
+  if (now - lastTick >= 50) {
+    lastTick = now;
+    state.sessions.forEach(s => {
+      if (s.paused || s.anomaly) return;
+      const el = document.querySelector(`.pip-window[data-id="${s.id}"] canvas`);
+      if (!el) return;
+      const win = MOCK_WINDOWS.find(item => item.id === s.winId) || MOCK_WINDOWS[0];
+      drawScene(el, win.scene, t, false);
+    });
+  }
+  requestAnimationFrame(animLoop);
+}
+requestAnimationFrame(animLoop);
+
+// ==================== 绑定交互事件 ====================
+$('#notchBar').addEventListener('click', () => toggleNotch());
+$('#btnCollapseNotch').addEventListener('click', () => toggleNotch(false));
+$('#btnPinNotch').addEventListener('click', (e) => {
+  state.notchPinned = !state.notchPinned;
+  e.currentTarget.classList.toggle('on', state.notchPinned);
+  showToast(state.notchPinned ? '刘海已固定展开' : '已取消刘海固定');
+});
+$('#btnAllRead').addEventListener('click', () => showToast('示例演示：一键已阅不影响投屏小窗'));
+$('#btnAddCast').addEventListener('click', () => openPicker(null));
+$('#btnStripAdd').addEventListener('click', () => openPicker(null));
+$('#btnStripCloseAll').addEventListener('click', () => {
+  state.sessions = [];
+  renderAllPips();
+  syncNotchUI();
+  showToast('已关闭全部投屏小窗');
+});
+
+$('#btnClosePicker').addEventListener('click', closePicker);
+$('#btnCancelSwap').addEventListener('click', () => openPicker(null));
+pickerBackdrop.addEventListener('click', (e) => {
+  if (e.target === pickerBackdrop) closePicker();
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.pickerOpen) closePicker();
+});
+
+$('#btnRefreshWindows').addEventListener('click', () => {
+  renderPicker();
+  showToast('已重新枚举正在运行的 App 与窗口');
+});
+$('#winSearch').addEventListener('input', (e) => {
+  state.query = e.target.value;
+  renderPicker();
+});
+document.querySelectorAll('.fpill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.fpill').forEach(b => b.classList.remove('on'));
+    btn.classList.add('on');
+    state.filter = btn.dataset.filter;
+    renderPicker();
+  });
+});
+
+$('#btnOpenSysSettings').addEventListener('click', () => {
+  showToast('真实应用将打开：系统设置 → 隐私与安全性 → 录屏与系统录音');
+});
+$('#btnGrantSim').addEventListener('click', () => {
+  state.hasPermission = true;
+  $('#demoTogglePerm').classList.remove('warn');
+  $('#demoTogglePerm').textContent = '模拟未授权录屏';
+  renderPicker();
+  showToast('录屏权限检测通过，已加载运行中窗口');
+});
+
+$('#sysCapturePill').addEventListener('click', () => {
+  showToast('这是 macOS 系统强制的屏幕共享隐私提示，所有使用 ScreenCaptureKit 的应用都会显示');
+});
+
+// ==================== 底部原型控制台事件 ====================
+$('#demoToggleNotch').addEventListener('click', () => toggleNotch());
+$('#demoOpenPicker').addEventListener('click', () => {
+  if (!state.notchOpen) toggleNotch(true);
+  openPicker(null);
+});
+$('#demoTogglePerm').addEventListener('click', (e) => {
+  state.hasPermission = !state.hasPermission;
+  e.currentTarget.classList.toggle('warn', !state.hasPermission);
+  e.currentTarget.textContent = state.hasPermission ? '模拟未授权录屏' : '当前：未授权录屏';
+  if (!state.pickerOpen) openPicker(null);
+  else renderPicker();
+});
+
+function loadDefaultMultiDemo(count = 2) {
+  state.sessions = [];
+  const list = count === 3
+    ? [
+        { winId: 'w-chrome-grafana', x: window.innerWidth - 410, y: 66, w: 384, h: 240, pinned: true, allSpaces: true, opacity: 1, fps: 30 },
+        { winId: 'w-terminal', x: window.innerWidth - 410, y: 322, w: 384, h: 224, pinned: true, allSpaces: false, opacity: 0.88, fps: 15 },
+        { winId: 'w-meeting', x: 56, y: window.innerHeight - 284, w: 344, h: 194, pinned: false, allSpaces: true, opacity: 1, fps: 30 }
+      ]
+    : [
+        { winId: 'w-chrome-grafana', x: window.innerWidth - 404, y: 74, w: 376, h: 235, pinned: true, allSpaces: true, opacity: 1, fps: 30 },
+        { winId: 'w-terminal', x: window.innerWidth - 404, y: 328, w: 376, h: 220, pinned: true, allSpaces: false, opacity: 0.9, fps: 15 }
+      ];
+
+  list.forEach(item => {
+    state.sessions.push({
+      id: 'pip-' + (state.nextId++),
+      ...item,
+      hoverOpaque: true,
+      lockAspect: true,
+      paused: false,
+      anomaly: null,
+      z: ++state.nextZ
+    });
+  });
+  renderAllPips();
+  syncNotchUI();
+}
+
+$('#demoPresetMulti').addEventListener('click', () => {
+  closePicker();
+  toggleNotch(false);
+  loadDefaultMultiDemo(3);
+  showToast('已演示 3 个独立投屏小窗（悬停任意小窗可调透明度/置顶/跨屏/换源/拖拽缩放）');
+});
+
+$('#demoToggleSpace').addEventListener('click', (e) => {
+  state.currentSpace = state.currentSpace === 1 ? 2 : 1;
+  const bg = $('#bgWorkspace');
+  bg.classList.toggle('space2', state.currentSpace === 2);
+  $('#bgSpaceBadge').textContent = state.currentSpace === 1 ? '桌面空间 1 · 正在办公' : '桌面空间 2 · 全屏文档 / 演示';
+  $('#bgWinTitle').textContent = state.currentSpace === 1
+    ? 'Cursor — Qundao / Sources / Qundao / Services / WindowMirrorService.swift'
+    : 'Keynote — 全屏演示文稿（仅开启「跨屏」的小窗会跟随过来）';
+  $('#menuSpaceIndicator').textContent = `桌面 ${state.currentSpace}`;
+  e.currentTarget.textContent = `切换桌面空间 (当前: 桌面${state.currentSpace})`;
+  e.currentTarget.classList.toggle('on', state.currentSpace === 2);
+  renderAllPips();
+  showToast(state.currentSpace === 2
+    ? '已切至桌面空间 2：未开启「跨屏」的小窗已留在桌面 1'
+    : '已切回桌面空间 1：全部小窗可见');
+});
+
+$('#demoSimMin').addEventListener('click', () => {
+  if (!state.sessions.length) loadDefaultMultiDemo(2);
+  state.sessions[0].anomaly = 'minimized';
+  renderAllPips();
+  syncNotchUI();
+  showToast('已模拟第 1 个小窗的目标窗口被最小化');
+});
+
+$('#demoSimClose').addEventListener('click', () => {
+  if (!state.sessions.length) loadDefaultMultiDemo(2);
+  const target = state.sessions[state.sessions.length - 1];
+  target.anomaly = 'closed';
+  renderAllPips();
+  syncNotchUI();
+  showToast('已模拟最后一个小窗的目标 App 退出');
+});
+
+$('#demoRecoverAll').addEventListener('click', () => {
+  state.sessions.forEach(s => { s.anomaly = null; s.paused = false; });
+  renderAllPips();
+  syncNotchUI();
+  showToast('全部小窗画面已恢复实时刷新');
+});
+
+// ==================== 初始化默认展示态 ====================
+// 默认展示：刘海展开可见右上角「+ 投屏」与活跃小窗管理条 + 右侧 2 个实时投屏小窗
+loadDefaultMultiDemo(2);
+</script>
+</body>
+</html>

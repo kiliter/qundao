@@ -4,8 +4,13 @@ import XCTest
 @testable import Qundao
 
 final class UpstreamHealthStoreTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    AppTestURLProtocol.reset()
+  }
+
   override func tearDown() {
-    StubURLProtocol.reset()
+    AppTestURLProtocol.reset()
     super.tearDown()
   }
 
@@ -13,14 +18,23 @@ final class UpstreamHealthStoreTests: XCTestCase {
   private func fixture() throws -> (AppStore, URL, URLSession) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("群岛上游健康-\(UUID())", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [StubURLProtocol.self]
-    let session = URLSession(configuration: config)
+    let suiteName = "cn.kiliter.qundao.tests.upstream.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    addTeardownBlock {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+    let session = AppTestURLProtocol.makeSession()
+    let remindersBackend = TestMockRemindersBackend.withDefaultMailCalendar()
+    let remindersStore = RemindersStore(backend: remindersBackend, defaults: defaults)
     let store = AppStore(
       disk: DiskStore(directory: root.appendingPathComponent("state")),
       configFile: AppConfigFile(url: root.appendingPathComponent("config/config.toml")),
       log: EventLog(directory: root.appendingPathComponent("logs")),
-      urlSession: session
+      urlSession: session,
+      remindersStore: remindersStore,
+      mailSource: TestMockMailSource(isRunning: false),
+      userDefaults: defaults
     )
     return (store, root, session)
   }
@@ -71,7 +85,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     let (store, root, _) = try fixture()
     defer { store.stop(); store.stopGroupStateRefresh(); store.saveNow(); store.log.flush(); try? FileManager.default.removeItem(at: root) }
 
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       XCTFail("保存摘要配置不得发出任何网络请求：\(req.url?.absoluteString ?? "")")
       throw URLError(.cancelled)
     }
@@ -82,7 +96,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     let config = SummaryConfiguration(baseURL: "https://proxy.example.com/openai/v1", model: "gpt-4.1-mini", reasoning: "medium")
     try store.saveSummaryConnection(config, key: "synthetic-openai-key")
 
-    XCTAssertTrue(StubURLProtocol.recordedRequests.isEmpty, "保存摘要配置不能产生网络请求")
+    XCTAssertTrue(AppTestURLProtocol.recordedRequests.isEmpty, "保存摘要配置不能产生网络请求")
     XCTAssertNil(store.upstreamHealth.summary, "保存新摘要配置后应自动清除旧异常")
     XCTAssertTrue(store.models.isEmpty, "Base URL 或 Key 变更时应清空已缓存目录")
     XCTAssertEqual(store.cpaKey, "synthetic-openai-key")
@@ -114,7 +128,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     XCTAssertEqual(store.preferences.model, "gpt-5.4")
     XCTAssertEqual(store.preferences.reasoning, "")
     XCTAssertEqual(store.upstreamHealth.summary?.shortStatus, "连接异常")
-    XCTAssertTrue(StubURLProtocol.recordedRequests.isEmpty)
+    XCTAssertTrue(AppTestURLProtocol.recordedRequests.isEmpty)
   }
 
   @MainActor
@@ -153,7 +167,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     store.recordUpstreamIssue(.summary, shortStatus: "超时", reason: "上次超时")
 
     let payload = try validResponsesPayload(messageID: message.id)
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
       return (response, payload)
     }
@@ -167,7 +181,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
 
     XCTAssertTrue(result.relevant)
     XCTAssertNil(store.upstreamHealth.summary, "摘要成功后应自动清除摘要异常")
-    let paths = StubURLProtocol.recordedRequests.compactMap { $0.url?.path }
+    let paths = AppTestURLProtocol.recordedRequests.compactMap { $0.url?.path }
     XCTAssertEqual(paths, ["/openai/v1/responses"], "手填模型摘要时严禁自动请求 /models")
     XCTAssertFalse(paths.contains(where: { $0.hasSuffix("/models") }))
   }
@@ -186,7 +200,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
       key: "synthetic-key"
     )
 
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 429, httpVersion: nil, headerFields: nil)!
       return (response, Data("{}".utf8))
     }
@@ -205,7 +219,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     }
 
     // 401 -> 鉴权失败
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
       return (response, Data("{}".utf8))
     }
@@ -217,7 +231,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     }
 
     // 超时 -> 超时
-    StubURLProtocol.handler = { _ in throw URLError(.timedOut) }
+    AppTestURLProtocol.handler = { _ in throw URLError(.timedOut) }
     do {
       _ = try await store.summarizeSnapshot(snapshot)
       XCTFail("预期超时失败抛出")
@@ -238,7 +252,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     store.recordUpstreamIssue(.summary, shortStatus: "连接异常", reason: "先前失败")
 
     let catalogJSON = Data(#"{"data":[{"id":"gpt-5.4"},{"id":"gpt-4.1"}]}"#.utf8)
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
       return (response, catalogJSON)
     }
@@ -248,10 +262,10 @@ final class UpstreamHealthStoreTests: XCTestCase {
     XCTAssertEqual(store.preferences.model, "custom-kept-model", "已有手填模型名不得被目录拉取强行覆盖")
     XCTAssertEqual(store.preferences.reasoning, "high", "标准目录未提供 reasoningLevels 时不得清空手选推理强度")
     XCTAssertNil(store.upstreamHealth.summary)
-    XCTAssertEqual(StubURLProtocol.recordedRequests.last?.url?.absoluteString, "https://proxy.example.com/v1/models")
+    XCTAssertEqual(AppTestURLProtocol.recordedRequests.last?.url?.absoluteString, "https://proxy.example.com/v1/models")
 
     // 手动拉取失败时被动记录摘要异常
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!
       return (response, Data())
     }
@@ -269,13 +283,13 @@ final class UpstreamHealthStoreTests: XCTestCase {
     // 未配置 Alpha token -> 记录“未配置”，不发网络请求
     await store.probeAlpha()
     XCTAssertEqual(store.upstreamHealth.alpha?.shortStatus, "未配置")
-    XCTAssertTrue(StubURLProtocol.recordedRequests.isEmpty)
+    XCTAssertTrue(AppTestURLProtocol.recordedRequests.isEmpty)
 
     // 配置 Alpha token 后，探活 401 -> 鉴权失败
     try store.saveAlphaConnection(token: "synthetic-alpha")
     XCTAssertNil(store.upstreamHealth.alpha)
 
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
       return (response, Data())
     }
@@ -285,7 +299,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
 
     // Alpha 恢复 200 -> 清除异常
     let accountsJSON = Data(#"{"status":"ok","accounts":[{"id":"acc-1","display_name":"合成账号","subject_id":"self-1","usable":true}]}"#.utf8)
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
       return (response, accountsJSON)
     }
@@ -294,8 +308,8 @@ final class UpstreamHealthStoreTests: XCTestCase {
     XCTAssertFalse(store.upstreamHealth.probingAlpha)
 
     // 确认所有请求都只发往本地 Alpha (127.0.0.1:9527)，从未触碰任何外部模型服务
-    XCTAssertFalse(StubURLProtocol.recordedRequests.isEmpty)
-    for req in StubURLProtocol.recordedRequests {
+    XCTAssertFalse(AppTestURLProtocol.recordedRequests.isEmpty)
+    for req in AppTestURLProtocol.recordedRequests {
       XCTAssertEqual(req.url?.host, "127.0.0.1")
       XCTAssertEqual(req.url?.port, 9527)
     }
@@ -336,7 +350,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     store.syncUpstreamConfigState()
 
     let accountsJSON = Data(#"{"status":"ok","accounts":[{"id":"acc-1","display_name":"合成账号","subject_id":"self-1","usable":true}]}"#.utf8)
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
       return (response, accountsJSON)
     }
@@ -348,8 +362,8 @@ final class UpstreamHealthStoreTests: XCTestCase {
     XCTAssertNil(store.upstreamHealth.alpha)
 
     // 核对发出的探活请求仅指向 Alpha，绝对不包含 CPA / OpenAI / Jev
-    XCTAssertFalse(StubURLProtocol.recordedRequests.isEmpty)
-    for req in StubURLProtocol.recordedRequests {
+    XCTAssertFalse(AppTestURLProtocol.recordedRequests.isEmpty)
+    for req in AppTestURLProtocol.recordedRequests {
       XCTAssertEqual(req.url?.host, "127.0.0.1")
       XCTAssertEqual(req.url?.path, "/api/v1/accounts")
     }
@@ -489,7 +503,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     store.snapshot.preferences.accountID = "acc-1"
 
     // 第一次刷新失败，产生 groupStatesError 与 alphaRESTFailure 并启动后台探活循环
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
       return (response, Data())
     }
@@ -513,7 +527,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     store.snapshot.preferences.accountID = "acc-1"
 
     // 先制造一次 groupStates 刷新失败，留下旧 state.error
-    StubURLProtocol.handler = { req in
+    AppTestURLProtocol.handler = { req in
       let response = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!
       return (response, Data())
     }
@@ -527,8 +541,8 @@ final class UpstreamHealthStoreTests: XCTestCase {
     let lock = NSLock()
     var pendingSessionFinish: (() -> Void)?
     var sessionsStarted = false
-    StubURLProtocol.handler = nil
-    StubURLProtocol.asyncHandler = { req, finish in
+    AppTestURLProtocol.handler = nil
+    AppTestURLProtocol.asyncHandler = { req, finish in
       if req.url?.path == "/api/v1/accounts" {
         let response = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         finish(.success((response, accountsJSON)))
@@ -573,7 +587,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     var firstStarted = false
     var firstFinish: (() -> Void)?
     var requestIndex = 0
-    StubURLProtocol.asyncHandler = { req, finish in
+    AppTestURLProtocol.asyncHandler = { req, finish in
       let idx = lock.withLock { () -> Int in
         requestIndex += 1
         return requestIndex
@@ -624,7 +638,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
     var oldStarted = false
     var oldFinish: (() -> Void)?
 
-    StubURLProtocol.asyncHandler = { req, finish in
+    AppTestURLProtocol.asyncHandler = { req, finish in
       let auth = req.value(forHTTPHeaderField: "Authorization")
       if auth == "Bearer old-token" {
         lock.withLock {
@@ -705,7 +719,7 @@ final class UpstreamHealthStoreTests: XCTestCase {
       key: "synthetic-key"
     )
 
-    StubURLProtocol.handler = { _ in throw URLError(.cancelled) }
+    AppTestURLProtocol.handler = { _ in throw URLError(.cancelled) }
     await store.loadCatalog()
     XCTAssertNil(store.upstreamHealth.summary, "URLSession 抛出的 URLError(.cancelled) 不得误记为摘要异常")
 
@@ -758,88 +772,13 @@ final class UpstreamHealthStoreTests: XCTestCase {
 
   @MainActor
   private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-    for _ in 0..<200 {
-      if condition() { return }
-      try? await Task.sleep(nanoseconds: 10_000_000)
-    }
-    XCTFail("等待上游健康状态变化超时", file: file, line: line)
-  }
-}
-
-private final class StubURLProtocol: URLProtocol {
-  typealias AsyncHandler = (URLRequest, @escaping (Result<(HTTPURLResponse, Data), Error>) -> Void) -> Void
-  private static let lock = NSLock()
-  private static var _recordedRequests: [URLRequest] = []
-  private static var _handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
-  private static var _asyncHandler: AsyncHandler?
-  private var finished = false
-  private let instanceLock = NSLock()
-
-  static var recordedRequests: [URLRequest] {
-    lock.withLock { _recordedRequests }
-  }
-
-  static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))? {
-    get { lock.withLock { _handler } }
-    set { lock.withLock { _handler = newValue; if newValue != nil { _asyncHandler = nil } } }
-  }
-
-  static var asyncHandler: AsyncHandler? {
-    get { lock.withLock { _asyncHandler } }
-    set { lock.withLock { _asyncHandler = newValue; if newValue != nil { _handler = nil } } }
-  }
-
-  static func reset() {
-    lock.withLock {
-      _recordedRequests = []
-      _handler = nil
-      _asyncHandler = nil
-    }
-  }
-
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-  private func complete(_ result: Result<(HTTPURLResponse, Data), Error>) {
-    let shouldDeliver = instanceLock.withLock { () -> Bool in
-      guard !finished else { return false }
-      finished = true
-      return true
-    }
-    guard shouldDeliver else { return }
-    switch result {
-    case .success(let (response, data)):
-      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: data)
-      client?.urlProtocolDidFinishLoading(self)
-    case .failure(let error):
-      client?.urlProtocol(self, didFailWithError: error)
-    }
-  }
-
-  override func startLoading() {
-    let (syncHandler, asyncHandler) = Self.lock.withLock { () -> (((URLRequest) throws -> (HTTPURLResponse, Data))?, AsyncHandler?) in
-      Self._recordedRequests.append(request)
-      return (Self._handler, Self._asyncHandler)
-    }
-    if let asyncHandler {
-      asyncHandler(request) { [weak self] result in
-        self?.complete(result)
-      }
-      return
-    }
-    guard let syncHandler else {
-      complete(.failure(URLError(.unsupportedURL)))
-      return
-    }
-    do {
-      complete(.success(try syncHandler(request)))
-    } catch {
-      complete(.failure(error))
-    }
-  }
-
-  override func stopLoading() {
-    instanceLock.withLock { finished = true }
+    await waitUntilTestCondition(
+      timeoutIterations: 200,
+      stepNanoseconds: 10_000_000,
+      message: "等待上游健康状态变化超时",
+      file: file,
+      line: line,
+      condition
+    )
   }
 }

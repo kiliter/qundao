@@ -32,10 +32,19 @@ struct IslandActivity: Equatable {
   var retryAt: Date?
 }
 
-extension AppStore {
-  func groupName(_ id: String) -> String { snapshot.groups.first(where: { $0.id == id })?.name ?? "群聊" }
+private enum UpstreamStatusRegexes {
+  static let httpStatusCodes: [NSRegularExpression] = [
+    try! NSRegularExpression(pattern: "（([1-5][0-9]{2})）"),
+    try! NSRegularExpression(pattern: "\\(([1-5][0-9]{2})\\)"),
+    try! NSRegularExpression(pattern: "HTTP\\s+([1-5][0-9]{2})"),
+  ]
+}
 
-  /// 由工作循环（200ms）与调度变化调用；值未变化时不写，避免刷新视图。
+extension AppStore {
+  /// $O(1)$ 查询群名称并自动登记 `groupsRevision` 观察依赖。
+  func groupName(_ id: String) -> String { group(for: id)?.name ?? "群聊" }
+
+  /// 由工作循环与调度变化调用；值未变化时不写，避免刷新视图。
   func refreshActivity(now: Date = Date()) {
     let account = preferences.accountID
     let buffer = running ? (snapshot.realtimeBuffer ?? RealtimeBuffer())
@@ -46,7 +55,8 @@ extension AppStore {
     // 已结束的任务清除进度，避免残留“正在更新”。
     for key in summaryProgress.keys where !activeKeys.contains(key) { summaryProgress[key] = nil }
     let waiting = jobs.filter { !$0.running && activeKeys.contains($0.id) == false }
-    let retries = (waiting.map(\.retryAt) + batches.map(\.retryAt)).filter { $0 > now.addingTimeInterval(0.5) }
+    let threshold = now.addingTimeInterval(0.5)
+    let retries = (waiting.map(\.retryAt) + batches.map(\.retryAt)).filter { $0 > threshold }
 
     var next = IslandActivity()
     next.buffer = buffer
@@ -75,18 +85,21 @@ extension AppStore {
     summaryProgress[scope.key] = SummaryProgress(group: scope.group, groupName: groupName(scope.group))
     refreshActivity()
   }
+
   func summaryLoaded(_ unread: UnreadSnapshot) {
     guard summaryProgress[unread.scope.key] != nil else { return }
     summaryProgress[unread.scope.key]?.loading = false
     summaryProgress[unread.scope.key]?.messages = unread.messages.count
     refreshActivity()
   }
+
   func summaryRequest(_ scope: ConversationScope, stage: String) {
     guard summaryProgress[scope.key] != nil else { return }
     summaryProgress[scope.key]?.requests += 1
     summaryProgress[scope.key]?.stage = stage
     refreshActivity()
   }
+
   func markAttentionArrived() {
     attentionFlashAt = Date()
     refreshActivity()
@@ -226,11 +239,18 @@ extension AppStore {
     if next != upstreamHealth { upstreamHealth = next }
   }
 
+  /// 统一指数退避时间计算（5s * 2^attempts，上限 300s），供摘要失败状态展示与 Jev 批次重试共用。
+  static func exponentialRetryDate(attempts: Int, now: Date = Date()) -> Date {
+    let clampedAttempts = max(1, min(attempts, 6))
+    let delay = min(300.0, pow(2.0, Double(clampedAttempts)) * 5.0)
+    return now.addingTimeInterval(delay)
+  }
+
   static func extractHTTPStatusCode(from message: String) -> Int? {
-    let patterns = ["（([1-5][0-9]{2})）", "\\(([1-5][0-9]{2})\\)", "HTTP\\s+([1-5][0-9]{2})"]
-    for pattern in patterns {
-      guard let regex = try? NSRegularExpression(pattern: pattern),
-            let match = regex.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
+    guard !message.isEmpty else { return nil }
+    let fullRange = NSRange(message.startIndex..., in: message)
+    for regex in UpstreamStatusRegexes.httpStatusCodes {
+      guard let match = regex.firstMatch(in: message, range: fullRange),
             match.numberOfRanges > 1,
             let range = Range(match.range(at: 1), in: message),
             let code = Int(message[range]) else { continue }
@@ -246,12 +266,16 @@ extension AppStore {
     return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
   }
 
+  static func isTimeoutMessage(_ message: String) -> Bool {
+    let lower = message.lowercased()
+    return lower.contains("超时") || lower.contains("timed out") || lower.contains("timeout")
+  }
+
   static func isTimeoutError(_ error: Error) -> Bool {
     if let urlError = error as? URLError, urlError.code == .timedOut { return true }
     let nsError = error as NSError
     if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorTimedOut { return true }
-    let lower = error.localizedDescription.lowercased()
-    return lower.contains("超时") || lower.contains("timed out") || lower.contains("timeout")
+    return isTimeoutMessage(error.localizedDescription)
   }
 
   static func classifyAlphaShortStatus(_ error: Error) -> String {
@@ -272,12 +296,16 @@ extension AppStore {
   }
 
   static func classifySummaryShortStatus(_ error: Error) -> String {
-    let message = error.localizedDescription
+    classifySummaryShortStatus(message: error.localizedDescription, error: error)
+  }
+
+  static func classifySummaryShortStatus(message: String, error: Error? = nil) -> String {
     if let code = extractHTTPStatusCode(from: message) {
       if code == 401 || code == 403 { return "鉴权失败" }
       if code == 429 { return "限流" }
     }
-    if isTimeoutError(error) { return "超时" }
+    if let error, isTimeoutError(error) { return "超时" }
+    if isTimeoutMessage(message) { return "超时" }
     return "连接异常"
   }
 

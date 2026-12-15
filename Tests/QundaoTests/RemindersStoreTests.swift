@@ -5,134 +5,6 @@ import SwiftUI
 import XCTest
 @testable import Qundao
 
-private final class MockRemindersBackend: RemindersBackendProtocol, @unchecked Sendable {
-  var auth: RemindersAuthState = .fullAccess
-  var sources: [ReminderSourceInfo] = [
-    ReminderSourceInfo(id: "src-icloud", title: "iCloud"),
-    ReminderSourceInfo(id: "src-local", title: "我的 Mac"),
-  ]
-  var calendars: [ReminderCalendarItem] = []
-  var reminders: [ReminderItem] = []
-  var createDelayNanoseconds: UInt64 = 0
-  private(set) var createCallCount = 0
-  private(set) var fetchCallCount = 0
-  private var nextReminderSeq = 1
-  private var nextCalendarSeq = 1
-  private var changeHandler: (@Sendable () -> Void)?
-
-  func authorizationStatus() -> RemindersAuthState {
-    auth
-  }
-
-  func requestFullAccess() async throws -> RemindersAuthState {
-    auth = .fullAccess
-    return auth
-  }
-
-  func availableSources() -> [ReminderSourceInfo] {
-    sources
-  }
-
-  func fetchAll() async throws -> (calendars: [ReminderCalendarItem], reminders: [ReminderItem]) {
-    guard auth.isAuthorized else { throw RemindersBackendError.notAuthorized }
-    fetchCallCount += 1
-    return (calendars, reminders)
-  }
-
-  func createReminder(_ draft: ReminderDraft) async throws -> ReminderItem {
-    guard auth.isAuthorized else { throw RemindersBackendError.notAuthorized }
-    createCallCount += 1
-    if createDelayNanoseconds > 0 {
-      try? await Task.sleep(nanoseconds: createDelayNanoseconds)
-    }
-    let id = "mock-rem-\(nextReminderSeq)"
-    nextReminderSeq += 1
-    let item = ReminderItem(
-      id: id,
-      externalId: "ext-\(id)",
-      calendarId: draft.calendarId,
-      title: draft.title,
-      notes: draft.notes,
-      urlString: draft.urlString,
-      dueDate: draft.dueDate,
-      hasTime: draft.hasTime,
-      dueTimeHour: draft.dueTimeHour,
-      dueTimeMinute: draft.dueTimeMinute,
-      isUrgent: draft.isUrgent,
-      recurrence: draft.recurrence,
-      earlyReminder: draft.earlyReminder,
-      priority: draft.priority,
-      isCompleted: false,
-      creationDate: Date(timeIntervalSince1970: 1_700_000_000 + Double(nextReminderSeq))
-    )
-    reminders.insert(item, at: 0)
-    return item
-  }
-
-  func updateReminder(_ item: ReminderItem) async throws -> ReminderItem {
-    guard auth.isAuthorized else { throw RemindersBackendError.notAuthorized }
-    guard let idx = reminders.firstIndex(where: { $0.id == item.id }) else {
-      throw RemindersBackendError.reminderNotFound
-    }
-    reminders[idx] = item
-    return item
-  }
-
-  func deleteReminder(id: String) async throws {
-    guard auth.isAuthorized else { throw RemindersBackendError.notAuthorized }
-    guard let idx = reminders.firstIndex(where: { $0.id == id }) else {
-      throw RemindersBackendError.reminderNotFound
-    }
-    reminders.remove(at: idx)
-  }
-
-  func createCalendar(title: String, colorHex: String, sourceIdentifier: String?) async throws -> ReminderCalendarItem {
-    guard auth.isAuthorized else { throw RemindersBackendError.notAuthorized }
-    let id = "mock-cal-\(nextCalendarSeq)"
-    nextCalendarSeq += 1
-    let srcTitle = sources.first(where: { $0.id == sourceIdentifier })?.title ?? "iCloud"
-    let cal = ReminderCalendarItem(
-      id: id,
-      title: title,
-      colorHex: colorHex,
-      sourceTitle: srcTitle,
-      sourceIdentifier: sourceIdentifier ?? "src-icloud",
-      isDefault: calendars.isEmpty,
-      allowsModifications: true
-    )
-    calendars.append(cal)
-    return cal
-  }
-
-  func updateCalendar(id: String, title: String, colorHex: String) async throws -> ReminderCalendarItem {
-    guard let idx = calendars.firstIndex(where: { $0.id == id }) else {
-      throw RemindersBackendError.calendarNotFound
-    }
-    calendars[idx].title = title
-    calendars[idx].colorHex = colorHex
-    return calendars[idx]
-  }
-
-  func deleteCalendar(id: String) async throws {
-    guard let idx = calendars.firstIndex(where: { $0.id == id }) else {
-      throw RemindersBackendError.calendarNotFound
-    }
-    if calendars[idx].isDefault {
-      throw RemindersBackendError.cannotDeleteDefaultCalendar
-    }
-    calendars.remove(at: idx)
-    reminders.removeAll { $0.calendarId == id }
-  }
-
-  func startObservingChanges(_ onChange: @escaping @Sendable () -> Void) {
-    changeHandler = onChange
-  }
-
-  func stopObservingChanges() {
-    changeHandler = nil
-  }
-}
-
 final class RemindersStoreTests: XCTestCase {
   private var suiteName: String!
   private var isolatedDefaults: UserDefaults!
@@ -173,7 +45,7 @@ final class RemindersStoreTests: XCTestCase {
     let tomorrowDay = makeFixedDate(2026, 12, 11)
     let yesterdayDay = makeFixedDate(2026, 12, 9)
 
-    let backend = MockRemindersBackend()
+    let backend = TestMockRemindersBackend()
     backend.calendars = [
       ReminderCalendarItem(id: "cal-work", title: "工作推进", colorHex: "#0B6BCB", sourceTitle: "iCloud", isDefault: true),
     ]
@@ -277,7 +149,7 @@ final class RemindersStoreTests: XCTestCase {
     let todayDay = makeFixedDate(2026, 12, 10)
     let tomorrowDay = makeFixedDate(2026, 12, 11)
 
-    let backend = MockRemindersBackend()
+    let backend = TestMockRemindersBackend()
     backend.calendars = [
       ReminderCalendarItem(id: "cal-work", title: "工作推进", colorHex: "#0B6BCB", sourceTitle: "iCloud", isDefault: true),
       ReminderCalendarItem(id: "cal-rel", title: "版本上线", colorHex: "#D97706", sourceTitle: "iCloud"),
@@ -393,7 +265,7 @@ final class RemindersStoreTests: XCTestCase {
   @MainActor
   func testCreateReminderFromMailDualWritesURLSupportsUndoAndInjectedOpenURL() async throws {
     let fixedNow = makeFixedDate(2026, 12, 10, 19, 30)
-    let backend = MockRemindersBackend()
+    let backend = TestMockRemindersBackend()
     var openedURLs: [URL] = []
 
     let store = RemindersStore(
@@ -502,7 +374,7 @@ final class RemindersStoreTests: XCTestCase {
   @MainActor
   func testCreateReminderFromWeChatIdempotencyReentrancyUndoAndDeepLinkHandler() async throws {
     let fixedNow = makeFixedDate(2026, 12, 10, 20, 15)
-    let backend = MockRemindersBackend()
+    let backend = TestMockRemindersBackend()
     backend.calendars = [
       ReminderCalendarItem(id: "cal-work", title: "工作推进", colorHex: "#0B6BCB", sourceTitle: "iCloud", isDefault: true),
     ]
@@ -645,7 +517,7 @@ final class RemindersStoreTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(compact.centerWidth, 360)
 
     let fixedNow = makeFixedDate(2026, 12, 10, 18, 0)
-    let backend = MockRemindersBackend()
+    let backend = TestMockRemindersBackend()
     backend.calendars = [
       ReminderCalendarItem(id: "cal-1", title: "工作推进", colorHex: "#E60012", sourceTitle: "iCloud", isDefault: true),
     ]
@@ -695,7 +567,7 @@ final class RemindersStoreTests: XCTestCase {
   @MainActor
   func testForegroundRefreshThrottleAndQuietBackgroundSync() async throws {
     var currentNow = makeFixedDate(2026, 12, 10, 18, 0)
-    let backend = MockRemindersBackend()
+    let backend = TestMockRemindersBackend()
     backend.calendars = [
       ReminderCalendarItem(id: "cal-1", title: "工作推进", colorHex: "#0B6BCB", sourceTitle: "iCloud", isDefault: true),
     ]
@@ -808,7 +680,7 @@ final class RemindersStoreTests: XCTestCase {
     let todayDay = makeFixedDate(2026, 12, 10)
     let tomorrowDay = makeFixedDate(2026, 12, 11)
 
-    let backend = MockRemindersBackend()
+    let backend = TestMockRemindersBackend()
     backend.calendars = [
       ReminderCalendarItem(id: "cal-mail", title: "邮件待办", colorHex: "#E60012", sourceTitle: "iCloud", isDefault: true),
       ReminderCalendarItem(id: "cal-work", title: "工作推进", colorHex: "#0B6BCB", sourceTitle: "iCloud"),

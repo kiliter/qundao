@@ -114,6 +114,12 @@ enum NotchPlaceholderGeometry {
   var hasWidePlaceholders: Bool { !wideIDs.isEmpty }
   var width: CGFloat { customWidth ?? adaptiveWidth ?? compactWidth }
 
+  private static let placeholderGlyphImage: NSImage? = {
+    let image = NSImage(systemSymbolName: "circle.bottomhalf.filled", accessibilityDescription: "群岛占位图标")
+    image?.isTemplate = true
+    return image
+  }()
+
   private var ids: [String]
   private let defaults: UserDefaults
   private var editingWidth = false
@@ -123,23 +129,44 @@ enum NotchPlaceholderGeometry {
   private var windowObservers: [String: [NSObjectProtocol]] = [:]
   private var workspaceObserver: NSObjectProtocol?
   private var lastResolvedWidths: [String: CGFloat] = [:]
-  private var visibilityBackoffCap: [String: CGFloat] = [:]
+  private var visibilityBackoffByApp: [String: [String: CGFloat]] = [:]
+  private var currentFrontAppKey: String
+
+  nonisolated private static func resolveFrontAppKey(bundleID: String?, localizedName: String?) -> String {
+    if let bundleID, !bundleID.isEmpty {
+      return bundleID
+    }
+    if let localizedName, !localizedName.isEmpty {
+      return localizedName
+    }
+    return "_default_"
+  }
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     ids = defaults.stringArray(forKey: key) ?? []
     wideIDs = Set(defaults.stringArray(forKey: wideKey) ?? [])
-    customWidth = defaults.object(forKey: widthKey) as? CGFloat
+    customWidth = (defaults.object(forKey: widthKey) as? NSNumber).map { CGFloat($0.doubleValue) }
+    let frontApp = NSWorkspace.shared.frontmostApplication
+    currentFrontAppKey = Self.resolveFrontAppKey(
+      bundleID: frontApp?.bundleIdentifier,
+      localizedName: frontApp?.localizedName
+    )
     super.init()
     savedWidth = customWidth
     for id in ids { install(id) }
     workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-    ) { [weak self] _ in
+    ) { [weak self] notification in
+      let activatedApp = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+      let appKey = Self.resolveFrontAppKey(
+        bundleID: activatedApp?.bundleIdentifier,
+        localizedName: activatedApp?.localizedName
+      )
       Task { @MainActor [weak self] in
         guard let self else { return }
-        // 切换前台 App 时左侧菜单宽度可能变化，清除旧回退上限并重新评估。
-        self.visibilityBackoffCap.removeAll()
+        // 按前台 App 独立记忆菜单栏安全上限：切换到菜单较短的 App 可恢复全宽，切回多菜单 App 直接命中已收敛上限不闪烁。
+        self.currentFrontAppKey = appKey
         self.scheduleResize(delayMs: 120)
       }
     }
@@ -183,7 +210,7 @@ enum NotchPlaceholderGeometry {
       compactWidth = newTarget.notchWidth
     }
     guard changed else { return }
-    visibilityBackoffCap.removeAll()
+    visibilityBackoffByApp.removeAll()
     if customWidth == nil { scheduleResize(delayMs: 40) }
   }
 
@@ -195,7 +222,7 @@ enum NotchPlaceholderGeometry {
     if arranging {
       applyLengthsImmediately()
     } else {
-      visibilityBackoffCap.removeAll()
+      visibilityBackoffByApp.removeAll()
       scheduleResize(delayMs: 60)
     }
   }
@@ -208,7 +235,7 @@ enum NotchPlaceholderGeometry {
       adaptiveWidth = nil
       alignmentState = .idle
     }
-    visibilityBackoffCap.removeAll()
+    visibilityBackoffByApp.removeAll()
     scheduleResize(delayMs: 16)
     if !editingWidth { saveWidth() }
   }
@@ -295,10 +322,10 @@ enum NotchPlaceholderGeometry {
       ensureWindowObserver(for: id, item: item)
       let snapshot = captureSnapshot(for: item)
 
-      // 保护：如果检测到窗口被系统菜单栏隐藏（宽度过长撞到左侧 App 菜单），步进收缩避免消失。
+      // 保护：如果检测到窗口被系统菜单栏隐藏（宽度过长撞到左侧 App 菜单），步进收缩避免消失，并按当前前台 App 记忆上限。
       if let snapshot, !snapshot.isVisible, item.length > NotchPlaceholderGeometry.minWidth {
         let shrunk = max(NotchPlaceholderGeometry.minWidth, floor(item.length * 0.8))
-        visibilityBackoffCap[id] = shrunk
+        visibilityBackoffByApp[currentFrontAppKey, default: [:]][id] = shrunk
         if NotchPlaceholderGeometry.shouldApply(current: item.length, target: shrunk) {
           item.length = shrunk
         }
@@ -314,7 +341,7 @@ enum NotchPlaceholderGeometry {
         target: target, snapshot: snapshot, previousWidth: lastResolvedWidths[id])
       var resolvedWidth = resolution.width
       var resolvedState = resolution.state
-      if let cap = visibilityBackoffCap[id], resolvedWidth > cap {
+      if let cap = visibilityBackoffByApp[currentFrontAppKey]?[id], resolvedWidth > cap {
         resolvedWidth = cap
         resolvedState = .clampedToMax
       }
@@ -359,15 +386,9 @@ enum NotchPlaceholderGeometry {
   }
 
   private func applyAppearance(to item: NSStatusItem, isWide: Bool) {
-    // 宽占位图标平时隐形（透明可点），避免露在刘海右侧空白菜单栏；摆放模式或旧版小图标显示半圆标记。
+    // 宽占位图标平时隐形（透明可点），避免露在刘海右侧空白菜单栏；摆放模式或旧版小图标复用静态缓存半圆模板图标。
     let shouldShowGlyph = isArranging || !isWide
-    if shouldShowGlyph {
-      let image = NSImage(systemSymbolName: "circle.bottomhalf.filled", accessibilityDescription: "群岛占位图标")
-      image?.isTemplate = true
-      item.button?.image = image
-    } else {
-      item.button?.image = nil
-    }
+    item.button?.image = shouldShowGlyph ? Self.placeholderGlyphImage : nil
     item.button?.toolTip = isWide ? "群岛刘海占位（点击可移除）" : "群岛占位图标"
   }
 
@@ -419,7 +440,12 @@ enum NotchPlaceholderGeometry {
     guard let id = sender.representedObject as? String, let item = items.removeValue(forKey: id) else { return }
     removeWindowObserver(for: id)
     lastResolvedWidths.removeValue(forKey: id)
-    visibilityBackoffCap.removeValue(forKey: id)
+    for appKey in Array(visibilityBackoffByApp.keys) {
+      visibilityBackoffByApp[appKey]?.removeValue(forKey: id)
+      if visibilityBackoffByApp[appKey]?.isEmpty == true {
+        visibilityBackoffByApp.removeValue(forKey: appKey)
+      }
+    }
     NSStatusBar.system.removeStatusItem(item)
     if wideIDs.remove(id) != nil { defaults.set(Array(wideIDs), forKey: wideKey) }
     ids.removeAll { $0 == id }

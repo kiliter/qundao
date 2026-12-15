@@ -4,9 +4,27 @@ import Foundation
 public final class MailPersistence {
   public static let databaseName = "qundao_mail.sqlite"
   public let directory: URL
+  public let busyTimeoutMS: Int32
+
+  private static let schema = """
+    CREATE TABLE IF NOT EXISTS mail_records (
+      id TEXT PRIMARY KEY,
+      message_id TEXT NOT NULL,
+      normalized_message_id TEXT NOT NULL,
+      account_name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      notch_status TEXT NOT NULL,
+      received_ms INTEGER NOT NULL,
+      analyzed_ms INTEGER NOT NULL,
+      payload BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS mail_records_received ON mail_records(received_ms DESC, id ASC);
+    CREATE INDEX IF NOT EXISTS mail_records_msgid ON mail_records(normalized_message_id);
+    """
 
   private let lock = NSRecursiveLock()
   private var database: SQLiteDatabase?
+  private var walPermissionsRestricted = false
   private static let encoder: JSONEncoder = {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
@@ -14,8 +32,9 @@ public final class MailPersistence {
   }()
   private static let decoder = JSONDecoder()
 
-  public init(directory: URL) {
+  public init(directory: URL, busyTimeoutMS: Int32 = 3000) {
     self.directory = directory
+    self.busyTimeoutMS = busyTimeoutMS
   }
 
   public var databaseURL: URL {
@@ -69,38 +88,37 @@ public final class MailPersistence {
     lock.lock()
     defer { lock.unlock() }
     let db = try open()
-    guard !records.isEmpty else {
-      try restrictPermissions()
-      return
-    }
+    guard !records.isEmpty else { return }
 
     let prepared: [(record: MailRecord, normalizedID: String, receivedMS: Int64, analyzedMS: Int64, payload: Data)] =
       try records.map { record in
         let payload = try Self.encoder.encode(record)
         let normalizedID = MailURLBuilder.normalizeMessageID(record.messageID)
-        let receivedMS = try Self.epochMilliseconds(for: record.receivedAt)
-        let analyzedMS = try Self.epochMilliseconds(for: record.analyzedAt)
+        let receivedMS = try SQLiteDatabase.epochMilliseconds(for: record.receivedAt, label: "邮件时间戳")
+        let analyzedMS = try SQLiteDatabase.epochMilliseconds(for: record.analyzedAt, label: "邮件时间戳")
         return (record, normalizedID, receivedMS, analyzedMS, payload)
       }
+
+    let upsertSQL = """
+      INSERT INTO mail_records(
+        id, message_id, normalized_message_id, account_name,
+        category, notch_status, received_ms, analyzed_ms, payload
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        message_id = excluded.message_id,
+        normalized_message_id = excluded.normalized_message_id,
+        account_name = excluded.account_name,
+        category = excluded.category,
+        notch_status = excluded.notch_status,
+        received_ms = excluded.received_ms,
+        analyzed_ms = excluded.analyzed_ms,
+        payload = excluded.payload
+      """
 
     try db.transaction {
       for item in prepared {
         try db.run(
-          """
-          INSERT INTO mail_records(
-            id, message_id, normalized_message_id, account_name,
-            category, notch_status, received_ms, analyzed_ms, payload
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            message_id = excluded.message_id,
-            normalized_message_id = excluded.normalized_message_id,
-            account_name = excluded.account_name,
-            category = excluded.category,
-            notch_status = excluded.notch_status,
-            received_ms = excluded.received_ms,
-            analyzed_ms = excluded.analyzed_ms,
-            payload = excluded.payload
-          """,
+          upsertSQL,
           [
             .text(item.record.id),
             .text(item.record.messageID),
@@ -115,7 +133,7 @@ public final class MailPersistence {
         )
       }
     }
-    try restrictPermissions()
+    ensureWALPermissionsRestrictedOnce()
   }
 
   public func delete(id: String) throws {
@@ -123,72 +141,27 @@ public final class MailPersistence {
     defer { lock.unlock() }
     let db = try open()
     try db.run("DELETE FROM mail_records WHERE id = ?", [.text(id)])
-    try restrictPermissions()
+    ensureWALPermissionsRestrictedOnce()
   }
 
   // MARK: - 内部
 
   private func open() throws -> SQLiteDatabase {
     if let database {
-      try restrictPermissions()
       return database
     }
-    try FileManager.default.createDirectory(
-      at: directory,
-      withIntermediateDirectories: true,
-      attributes: [.posixPermissions: 0o700]
+    let db = try SQLiteDatabase.openProtectedWAL(
+      at: databaseURL,
+      busyTimeoutMS: busyTimeoutMS,
+      schema: Self.schema
     )
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-
-    let path = databaseURL.path
-    if !FileManager.default.fileExists(atPath: path) {
-      FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
-    }
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
-
-    let db = try SQLiteDatabase(path: path)
-    try db.execute(
-      """
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
-      CREATE TABLE IF NOT EXISTS mail_records (
-        id TEXT PRIMARY KEY,
-        message_id TEXT NOT NULL,
-        normalized_message_id TEXT NOT NULL,
-        account_name TEXT NOT NULL,
-        category TEXT NOT NULL,
-        notch_status TEXT NOT NULL,
-        received_ms INTEGER NOT NULL,
-        analyzed_ms INTEGER NOT NULL,
-        payload BLOB NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS mail_records_received ON mail_records(received_ms DESC, id ASC);
-      CREATE INDEX IF NOT EXISTS mail_records_msgid ON mail_records(normalized_message_id);
-      """
-    )
-    try restrictPermissions()
     database = db
     return db
   }
 
-  private static func epochMilliseconds(for date: Date) throws -> Int64 {
-    let raw = (date.timeIntervalSince1970 * 1000.0).rounded()
-    guard raw.isFinite, raw > Double(Int64.min), raw < Double(Int64.max) else {
-      throw AppFailure.message("邮件时间戳超出有效范围")
-    }
-    return Int64(raw)
-  }
-
-  private func restrictPermissions() throws {
-    let path = databaseURL.path
-    if FileManager.default.fileExists(atPath: directory.path) {
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-    }
-    for suffix in ["", "-wal", "-shm"] {
-      let filePath = path + suffix
-      if FileManager.default.fileExists(atPath: filePath) {
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: filePath)
-      }
-    }
+  private func ensureWALPermissionsRestrictedOnce() {
+    guard !walPermissionsRestricted else { return }
+    try? SQLiteDatabase.restrictWALPermissions(at: databaseURL)
+    walPermissionsRestricted = true
   }
 }

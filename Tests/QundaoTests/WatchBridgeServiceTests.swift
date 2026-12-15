@@ -7,16 +7,28 @@ final class WatchBridgeServiceTests: XCTestCase {
   private func fixture(corruptDatabase: Bool = false) throws -> (AppStore, URL) {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("群岛手表桥接-\(UUID())", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let suiteName = "cn.kiliter.qundao.tests.watchbridge.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    addTeardownBlock {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
     let stateDir = root.appendingPathComponent("state", isDirectory: true)
     if corruptDatabase {
       try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
       let dbURL = stateDir.appendingPathComponent(SnapshotPersistence.databaseName)
       try Data("corrupted-not-a-sqlite-database".utf8).write(to: dbURL)
     }
+    let remindersBackend = TestMockRemindersBackend.withDefaultMailCalendar()
+    let remindersStore = RemindersStore(backend: remindersBackend, defaults: defaults)
     let store = AppStore(
       disk: DiskStore(directory: stateDir),
       configFile: AppConfigFile(url: root.appendingPathComponent("config/config.toml")),
-      log: EventLog(directory: root.appendingPathComponent("logs"))
+      log: EventLog(directory: root.appendingPathComponent("logs")),
+      urlSession: AppTestURLProtocol.makeSession(),
+      remindersStore: remindersStore,
+      mailSource: TestMockMailSource(isRunning: false),
+      userDefaults: defaults
     )
     return (store, root)
   }

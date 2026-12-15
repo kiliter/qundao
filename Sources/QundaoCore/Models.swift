@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Account: Identifiable, Codable, Hashable {
+public struct Account: Identifiable, Codable, Hashable, Sendable {
   public var id: String
   public var name: String
   public var subjectID: String
@@ -10,7 +10,8 @@ public struct Account: Identifiable, Codable, Hashable {
     self.subjectID = subjectID
   }
 }
-public struct ChatGroup: Identifiable, Codable, Hashable {
+
+public struct ChatGroup: Identifiable, Codable, Hashable, Sendable {
   public var id: String
   public var name: String
   public var unread: Int
@@ -22,7 +23,8 @@ public struct ChatGroup: Identifiable, Codable, Hashable {
     self.lastActivityTimestamp = lastActivityTimestamp
   }
 }
-public struct Message: Identifiable, Codable, Hashable {
+
+public struct Message: Identifiable, Codable, Hashable, Sendable {
   public var id: String
   public var accountID: String
   public var groupID: String
@@ -47,7 +49,8 @@ public struct Message: Identifiable, Codable, Hashable {
   public var key: String { "\(accountID)|\(groupID)|\(id)" }
   public var date: Date { Date(timeIntervalSince1970: Double(timestamp) / 1000) }
 }
-public struct Attention: Identifiable, Codable, Equatable {
+
+public struct Attention: Identifiable, Codable, Equatable, Sendable {
   public var id: String
   public var message: Message
   public var groupName: String
@@ -75,7 +78,8 @@ public struct Attention: Identifiable, Codable, Equatable {
     self.suggestedDueTimeHHMM = suggestedDueTimeHHMM
   }
 }
-public struct Digest: Identifiable, Codable, Equatable {
+
+public struct Digest: Identifiable, Codable, Equatable, Sendable {
   public var id: UUID = UUID()
   public var accountID: String
   public var groupID: String
@@ -113,6 +117,7 @@ public struct Digest: Identifiable, Codable, Equatable {
     self.suggestedDueTimeHHMM = suggestedDueTimeHHMM
   }
 }
+
 public enum DockVisibilityMode: String, Codable, Equatable, CaseIterable, Sendable, Identifiable {
   case followWindow = "followWindow"
   case alwaysVisible = "alwaysVisible"
@@ -140,7 +145,7 @@ public enum DockVisibilityMode: String, Codable, Equatable, CaseIterable, Sendab
   }
 }
 
-public struct Preferences: Codable, Equatable {
+public struct Preferences: Codable, Equatable, Sendable {
   public var accountID = ""
   public var selectedGroups: Set<String> = []
   public var groupsInitialized = false
@@ -204,14 +209,18 @@ public struct Preferences: Codable, Equatable {
   public var jevThreshold: Double?
   public var jevConfiguration: JevConfiguration {
     let preset: JevConfiguration = jevBaseURL == nil && jevModel != nil ? .typeSafe : .openRouter
-    return JevConfiguration(baseURL: jevBaseURL ?? preset.baseURL, api: jevAPI ?? preset.api,
-                            model: jevModel ?? preset.model)
+    return JevConfiguration(
+      baseURL: jevBaseURL ?? preset.baseURL,
+      api: jevAPI ?? preset.api,
+      model: jevModel ?? preset.model
+    )
   }
   public var usesJev: Bool { decisionMethod == "jev" }
   public var decisionThreshold: Double { min(0.95, max(0.5, jevThreshold ?? 0.75)) }
   public init() {}
 }
-public struct Checkpoint: Codable, Equatable {
+
+public struct Checkpoint: Codable, Equatable, Sendable {
   public var after: Int64
   public var cursor: String?
   public var upper: Int64?
@@ -228,13 +237,15 @@ public struct Checkpoint: Codable, Equatable {
     self.remaining = remaining
   }
 }
-public struct AppSnapshot: Codable {
+
+public struct AppSnapshot: Codable, Sendable {
   public var preferences = Preferences()
   public var groups: [ChatGroup] = []
   public var messages: [Message] = []
   public var attentions: [Attention] = []
   public var digests: [Digest] = []
   public var checkpoints: [String: Checkpoint] = [:]
+  /// 旧版同步兼容字段；摘要去重唯一依据为 `SummaryState.markers`。
   public var analyzed: Set<String> = []
   public var seen: Set<String> = []
   public var pendingAI: Set<String> = []
@@ -256,8 +267,11 @@ public struct AppSnapshot: Codable {
       for trigger in [SummaryTrigger.immediate, .periodic] {
         let pending = trigger == .immediate ? pendingAI : (pendingPeriodic ?? [])
         if pending.contains(message.key) {
-          if state.jobs[scope.key] == nil { state.jobs[scope.key] = SummaryJob(scope: scope, trigger: trigger) }
-          else { state.jobs[scope.key]?.sources.insert(trigger) }
+          if state.jobs[scope.key] == nil {
+            state.jobs[scope.key] = SummaryJob(scope: scope, trigger: trigger)
+          } else {
+            state.jobs[scope.key]?.sources.insert(trigger)
+          }
         }
       }
       if pendingJev?.contains(message.key) == true { decisions[scope, default: []].append(message) }
@@ -265,7 +279,9 @@ public struct AppSnapshot: Codable {
     summaryState = state
     decisionBatches = decisions.map { DecisionBatch(scope: $0.key, messages: $0.value) }
     realtimeBuffer = RealtimeBuffer()
-    pendingAI = []; pendingPeriodic = []; pendingJev = []
+    pendingAI = []
+    pendingPeriodic = []
+    pendingJev = []
   }
   /// 旧版自动选择的范围无法与手动选择区分，保留备份后迁移到显式白名单。
   @discardableResult public mutating func migrateWhitelist() -> Bool {
@@ -276,18 +292,22 @@ public struct AppSnapshot: Codable {
     return true
   }
 }
-public enum AppFailure: LocalizedError {
+
+public enum AppFailure: LocalizedError, Sendable {
   case message(String)
   public var errorDescription: String? {
     if case .message(let text) = self { return text }
     return nil
   }
 }
+
 extension Dictionary where Key == String, Value == Any {
+  /// 读取字符串或非布尔数值的字符串形式（排除 JSON `true`/`false` 避免混淆为 `"1"`/`"0"`）。
   public func string(_ key: String) -> String {
-    if let s = self[key] as? String { return s }
-    if let n = self[key] as? NSNumber { return n.stringValue }
-    return ""
+    JSONObjectReader.nonBoolString(self[key])
   }
-  public func int(_ key: String) -> Int { (self[key] as? Int) ?? Int(string(key)) ?? 0 }
+  /// 读取整数值（排除 JSON `true`/`false`）；需要区分缺失与 0 时请使用 `JSONObjectReader.strictInt`。
+  public func int(_ key: String) -> Int {
+    JSONObjectReader.strictInt(self[key]) ?? 0
+  }
 }

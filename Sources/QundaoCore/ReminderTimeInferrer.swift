@@ -93,6 +93,43 @@ public struct InferredReminderDue: Equatable, Hashable, Sendable {
 }
 
 public enum ReminderTimeInferrer {
+  private enum Regexes {
+    static let keywordNoiseRules: [(keyword: String, regex: NSRegularExpression)] = [
+      ("统计周期", try! NSRegularExpression(pattern: #"统计周期[^\n，。；）\)]*"#)),
+      ("受理时间", try! NSRegularExpression(pattern: #"受理时间[^\n，。；）\)]*"#)),
+      ("巡检时间范围", try! NSRegularExpression(pattern: #"巡检时间范围[^\n，。；）\)]*"#)),
+      ("生成时间", try! NSRegularExpression(pattern: #"生成时间[^\n，。；）\)]*"#)),
+      ("REQ_", try! NSRegularExpression(pattern: #"REQ_\d{4}第\d+号"#)),
+    ]
+    static let filenameNoise = try! NSRegularExpression(pattern: #"\b\d{8,}\.[A-Za-z0-9]{2,5}\b"#)
+    static let meetingIDNoise = try! NSRegularExpression(pattern: #"\b\d{3}-\d{3}-\d{4}\b"#)
+
+    static let reschedule = try! NSRegularExpression(
+      pattern: #"(?:改为|改到|调整为|改期至|延期至|推迟到)([^。\n！!？?]+)"#
+    )
+    static let fullYearMonthDay = try! NSRegularExpression(
+      pattern: #"(?<![0-9A-Za-z])(20\d{2})\s*[年\-/]\s*(\d{1,2})\s*[月\-/]\s*(\d{1,2})\s*[日号]?(?![0-9A-Za-z])"#
+    )
+    static let monthDay = try! NSRegularExpression(
+      pattern: #"(明年|下一年)?\s*(?<![0-9])(\d{1,2})\s*月\s*(\d{1,2})\s*[日号](?![0-9])"#
+    )
+    static let monthEnd = try! NSRegularExpression(
+      pattern: #"(明年|下一年)?\s*(?<![0-9])(\d{1,2})\s*月底"#
+    )
+    static let withinDays = try! NSRegularExpression(
+      pattern: #"([0-9]{1,2}|[一二两三四五六七])天(?:内|闭环|完成|前)"#
+    )
+    static let weekday = try! NSRegularExpression(
+      pattern: #"(下周|本周|这周|周|星期)([一二三四五六日天])"#
+    )
+    static let exactColonTime = try! NSRegularExpression(
+      pattern: #"(上午|早上|早晨|中午|下午|傍晚|晚上|今晚|明早|明晚)?\s*(?<![0-9])(\d{1,2})\s*[:：]\s*(\d{2})(?![0-9])"#
+    )
+    static let chineseHourTime = try! NSRegularExpression(
+      pattern: #"(上午|早上|早晨|中午|下午|傍晚|晚上|今晚|明早|明晚)?\s*(?<![0-9])(\d{1,2})\s*[点时](半|(\d{1,2})\s*分?)?"#
+    )
+  }
+
   /// 统一推断入口：优先采用 AI 结构化输出（dueDateISO / dueTimeHHMM），缺失时依次从文本中做本地中文规则抽取。
   public static func infer(
     dueDateISO: String?,
@@ -143,8 +180,9 @@ public enum ReminderTimeInferrer {
     referenceDate: Date,
     calendar: Calendar = ReminderItem.gregorianCalendar
   ) -> InferredReminderDue? {
+    guard !rawText.isEmpty else { return nil }
     let cleaned = sanitizeNonDeadlineNoise(rawText)
-    guard !cleaned.isEmpty else { return nil }
+    guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
     let refStart = calendar.startOfDay(for: referenceDate)
 
@@ -209,34 +247,32 @@ public enum ReminderTimeInferrer {
 
   private static func sanitizeNonDeadlineNoise(_ text: String) -> String {
     var result = text
-    // 剔除统计周期区间（如“统计周期2026-12-14 16:30至2026-12-15 07:30”）、受理时间等历史回溯时间戳
-    let noisePatterns = [
-      #"统计周期[^\n，。；）\)]*"#,
-      #"受理时间[^\n，。；）\)]*"#,
-      #"巡检时间范围[^\n，。；）\)]*"#,
-      #"生成时间[^\n，。；）\)]*"#,
-      #"\b\d{8,}\.[A-Za-z0-9]{2,5}\b"#,
-      #"REQ_\d{4}第\d+号"#,
-      #"\b\d{3}-\d{3}-\d{4}\b"#,
-    ]
-    for pattern in noisePatterns {
-      result = result.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+    for (keyword, regex) in Regexes.keywordNoiseRules where result.contains(keyword) {
+      let range = NSRange(result.startIndex..., in: result)
+      result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
+    }
+    if result.contains(".") {
+      let range = NSRange(result.startIndex..., in: result)
+      result = Regexes.filenameNoise.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
+    }
+    if result.contains("-") {
+      let range = NSRange(result.startIndex..., in: result)
+      result = Regexes.meetingIDNoise.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
     }
     return result
   }
 
   private static func buildPrioritySegments(from text: String) -> [String] {
+    guard text.contains("改") || text.contains("调整") || text.contains("延期") || text.contains("推迟") else {
+      return [text]
+    }
     var segments: [String] = []
-    // 若出现“改为/改到/调整为/延期至/改期至”，优先检查改期后的半句
-    let rescheduleRegex = try? NSRegularExpression(pattern: #"(?:改为|改到|调整为|改期至|延期至|推迟到)([^。\n！!？?]+)"#)
     let ns = text as NSString
-    if let regex = rescheduleRegex {
-      let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
-      for m in matches.reversed() {
-        if m.numberOfRanges > 1 {
-          let sub = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-          if !sub.isEmpty { segments.append(sub) }
-        }
+    let matches = Regexes.reschedule.matches(in: text, range: NSRange(location: 0, length: ns.length))
+    for m in matches.reversed() where m.numberOfRanges > 1 {
+      let sub = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !sub.isEmpty {
+        segments.append(sub)
       }
     }
     segments.append(text)
@@ -244,6 +280,17 @@ public enum ReminderTimeInferrer {
   }
 
   // MARK: - Date Extraction
+
+  private static let highConfidenceRelativeRules: [(String, Int)] = [
+    ("大后天", 3),
+    ("后天", 2), ("后日", 2),
+    ("明天", 1), ("明日", 1), ("明早", 1), ("明晚", 1), ("次日", 1),
+    ("今晚", 0), ("今早", 0), ("当天", 0), ("当日", 0),
+    ("今天内", 0), ("今日内", 0), ("今天前", 0), ("今日前", 0),
+    ("今天完成", 0), ("今日完成", 0), ("今天下班", 0),
+  ]
+
+  private static let genericTodayTokens: [String] = ["今天", "今日"]
 
   private static func extractDate(
     from text: String,
@@ -254,60 +301,48 @@ public enum ReminderTimeInferrer {
     let fullRange = NSRange(location: 0, length: ns.length)
 
     // 1. 完整年月日：2026年12月15日 / 2026-12-15 / 2026/12/15
-    if let regex = try? NSRegularExpression(pattern: #"(?<![0-9A-Za-z])(20\d{2})\s*[年\-/]\s*(\d{1,2})\s*[月\-/]\s*(\d{1,2})\s*[日号]?(?![0-9A-Za-z])"#),
-       let m = regex.firstMatch(in: text, range: fullRange),
+    if let m = Regexes.fullYearMonthDay.firstMatch(in: text, range: fullRange),
        let y = Int(ns.substring(with: m.range(at: 1))),
        let mo = Int(ns.substring(with: m.range(at: 2))),
        let d = Int(ns.substring(with: m.range(at: 3))),
-       let date = makeDate(year: y, month: mo, day: d, calendar: calendar) {
+       let date = FastTimeParser.makeVerifiedStartOfDay(year: y, month: mo, day: d, calendar: calendar) {
       return (date, ns.substring(with: m.range))
     }
 
-    // 2. 月日：12月15日 / 12月15号
-    if let regex = try? NSRegularExpression(pattern: #"(?<![0-9])(\d{1,2})\s*月\s*(\d{1,2})\s*[日号](?![0-9])"#),
-       let m = regex.firstMatch(in: text, range: fullRange),
-       let mo = Int(ns.substring(with: m.range(at: 1))),
-       let d = Int(ns.substring(with: m.range(at: 2))) {
-      let refComps = calendar.dateComponents([.year, .month], from: referenceStart)
-      var year = refComps.year ?? 2026
-      if let refMonth = refComps.month, refMonth >= 11, mo <= 2 {
-        year += 1
-      }
-      if let date = makeDate(year: year, month: mo, day: d, calendar: calendar) {
-        return (date, ns.substring(with: m.range))
+    // 2. 月日：[明年]12月15日 / 12月15号
+    if text.contains("月"),
+       let m = Regexes.monthDay.firstMatch(in: text, range: fullRange),
+       let mo = Int(ns.substring(with: m.range(at: 2))),
+       let d = Int(ns.substring(with: m.range(at: 3))) {
+      let explicitNextYear = m.range(at: 1).location != NSNotFound
+      let year = resolveInferredYear(forMonth: mo, explicitNextYear: explicitNextYear, referenceStart: referenceStart, calendar: calendar)
+      if let date = FastTimeParser.makeVerifiedStartOfDay(year: year, month: mo, day: d, calendar: calendar) {
+        return (date, ns.substring(with: m.range).trimmingCharacters(in: .whitespaces))
       }
     }
 
-    // 3. 某月底 / 本月底 / 月底
-    if let regex = try? NSRegularExpression(pattern: #"(?<![0-9])(\d{1,2})\s*月底"#),
-       let m = regex.firstMatch(in: text, range: fullRange),
-       let mo = Int(ns.substring(with: m.range(at: 1))),
-       (1...12).contains(mo) {
-      let refComps = calendar.dateComponents([.year, .month], from: referenceStart)
-      var year = refComps.year ?? 2026
-      if let refMonth = refComps.month, refMonth >= 11, mo <= 2 {
-        year += 1
+    // 3. [明年]某月底 / 本月底 / 月底
+    if text.contains("月底") {
+      if let m = Regexes.monthEnd.firstMatch(in: text, range: fullRange),
+         let mo = Int(ns.substring(with: m.range(at: 2))),
+         (1...12).contains(mo) {
+        let explicitNextYear = m.range(at: 1).location != NSNotFound
+        let year = resolveInferredYear(forMonth: mo, explicitNextYear: explicitNextYear, referenceStart: referenceStart, calendar: calendar)
+        if let date = lastDayOfMonth(year: year, month: mo, calendar: calendar) {
+          return (date, ns.substring(with: m.range).trimmingCharacters(in: .whitespaces))
+        }
       }
-      if let date = lastDayOfMonth(year: year, month: mo, calendar: calendar) {
-        return (date, ns.substring(with: m.range))
-      }
-    }
-    if text.contains("本月底") || text.contains("月底前") || text.contains("月底完成") {
-      let refComps = calendar.dateComponents([.year, .month], from: referenceStart)
-      if let y = refComps.year, let mo = refComps.month,
-         let date = lastDayOfMonth(year: y, month: mo, calendar: calendar) {
-        return (date, "本月底")
+      if text.contains("本月底") || text.contains("月底前") || text.contains("月底完成") {
+        let refComps = calendar.dateComponents([.year, .month], from: referenceStart)
+        if let y = refComps.year, let mo = refComps.month,
+           let date = lastDayOfMonth(year: y, month: mo, calendar: calendar) {
+          return (date, "本月底")
+        }
       }
     }
 
-    // 4. 相对天：大后天 / 后天 / 明天 / 明早 / 明晚 / 今天 / 今日 / 今晚 / 今早 / 当天
-    let relativeRules: [(String, Int)] = [
-      ("大后天", 3),
-      ("后天", 2), ("后日", 2),
-      ("明天", 1), ("明日", 1), ("明早", 1), ("明晚", 1), ("次日", 1),
-      ("今天", 0), ("今日", 0), ("今晚", 0), ("今早", 0), ("当天", 0), ("当日", 0),
-    ]
-    for (token, offset) in relativeRules {
+    // 4. 明确相对天：大后天 / 后天 / 明天 / 明早 / 明晚 / 今晚 / 今早 / 当天 / 今天内 等
+    for (token, offset) in highConfidenceRelativeRules {
       if text.contains(token),
          let date = calendar.date(byAdding: .day, value: offset, to: referenceStart) {
         return (calendar.startOfDay(for: date), token)
@@ -315,8 +350,8 @@ public enum ReminderTimeInferrer {
     }
 
     // 5. N天内 / N天闭环（如“3天内”“三天闭环”“30天闭环”）
-    if let regex = try? NSRegularExpression(pattern: #"([0-9]{1,2}|[一二两三四五六七])天(?:内|闭环|完成|前)"#),
-       let m = regex.firstMatch(in: text, range: fullRange) {
+    if text.contains("天"),
+       let m = Regexes.withinDays.firstMatch(in: text, range: fullRange) {
       let rawNum = ns.substring(with: m.range(at: 1))
       if let days = parseSmallChineseOrArabicInt(rawNum), (1...90).contains(days),
          let date = calendar.date(byAdding: .day, value: days, to: referenceStart) {
@@ -324,9 +359,9 @@ public enum ReminderTimeInferrer {
       }
     }
 
-    // 6. 星期几：下周X / 本周X / 这周X / 周X / 星期X
-    if let regex = try? NSRegularExpression(pattern: #"(下周|本周|这周|周|星期)([一二三四五六日天])"#),
-       let m = regex.firstMatch(in: text, range: fullRange) {
+    // 6. 星期几：下周X / 本周X / 这周X / 周X / 星期X（排在裸“今天/今日”之前，防止“今天开会要求周五交”被误判为今天）
+    if (text.contains("周") || text.contains("星期")),
+       let m = Regexes.weekday.firstMatch(in: text, range: fullRange) {
       let prefix = ns.substring(with: m.range(at: 1))
       let dayChar = ns.substring(with: m.range(at: 2))
       if let targetWeekday = weekdayNumber(for: dayChar),
@@ -335,24 +370,39 @@ public enum ReminderTimeInferrer {
       }
     }
 
+    // 7. 泛化“今天 / 今日”兜底
+    for token in genericTodayTokens where text.contains(token) {
+      return (referenceStart, token)
+    }
+
     return nil
   }
 
   // MARK: - Time Extraction
+
+  private static let periodRules: [(String, Int, Int)] = [
+    ("下班前", 18, 0),
+    ("今晚", 18, 0), ("今天晚上", 18, 0), ("傍晚", 18, 0),
+    ("明晚", 19, 0), ("明天晚上", 19, 0),
+    ("明早", 9, 0), ("明天早上", 9, 0), ("明天上午", 9, 0),
+    ("今早", 9, 0), ("今天上午", 9, 0),
+    ("下午", 14, 0),
+    ("上午", 9, 0),
+    ("中午", 12, 0),
+    ("晚上", 19, 0),
+  ]
 
   private static func extractTime(from text: String) -> (hour: Int, minute: Int, exact: Bool, cue: String)? {
     let ns = text as NSString
     let fullRange = NSRange(location: 0, length: ns.length)
 
     // 1. 精确时刻 HH:mm / HH：mm（可带 上午/下午/晚上/中午/今晚/明早 等前缀）
-    if let regex = try? NSRegularExpression(
-      pattern: #"(上午|早上|早晨|中午|下午|傍晚|晚上|今晚|明早|明晚)?\s*(?<![0-9])(\d{1,2})\s*[:：]\s*(\d{2})(?![0-9])"#
-    ),
-      let m = regex.firstMatch(in: text, range: fullRange),
-      let rawHour = Int(ns.substring(with: m.range(at: 2))),
-      let minute = Int(ns.substring(with: m.range(at: 3))),
-      (0...23).contains(rawHour),
-      (0...59).contains(minute)
+    if (text.contains(":") || text.contains("：")),
+       let m = Regexes.exactColonTime.firstMatch(in: text, range: fullRange),
+       let rawHour = Int(ns.substring(with: m.range(at: 2))),
+       let minute = Int(ns.substring(with: m.range(at: 3))),
+       (0...23).contains(rawHour),
+       (0...59).contains(minute)
     {
       let period = m.range(at: 1).location != NSNotFound ? ns.substring(with: m.range(at: 1)) : nil
       let hour = adjustHourForPeriod(rawHour, period: period)
@@ -360,19 +410,19 @@ public enum ReminderTimeInferrer {
     }
 
     // 2. 中文时刻：下午4点半 / 16点30分 / 晚上8点
-    if let regex = try? NSRegularExpression(
-      pattern: #"(上午|早上|早晨|中午|下午|傍晚|晚上|今晚|明早|明晚)?\s*(?<![0-9])(\d{1,2})\s*[点时](半|(\d{1,2})\s*分?)?"#
-    ),
-      let m = regex.firstMatch(in: text, range: fullRange),
-      let rawHour = Int(ns.substring(with: m.range(at: 2))),
-      (0...23).contains(rawHour)
+    if (text.contains("点") || text.contains("时")),
+       let m = Regexes.chineseHourTime.firstMatch(in: text, range: fullRange),
+       let rawHour = Int(ns.substring(with: m.range(at: 2))),
+       (0...23).contains(rawHour)
     {
       let period = m.range(at: 1).location != NSNotFound ? ns.substring(with: m.range(at: 1)) : nil
       let suffix = m.range(at: 3).location != NSNotFound ? ns.substring(with: m.range(at: 3)) : ""
       let minute: Int
       if suffix == "半" {
         minute = 30
-      } else if m.range(at: 4).location != NSNotFound, let parsedMin = Int(ns.substring(with: m.range(at: 4))), (0...59).contains(parsedMin) {
+      } else if m.range(at: 4).location != NSNotFound,
+                let parsedMin = Int(ns.substring(with: m.range(at: 4))),
+                (0...59).contains(parsedMin) {
         minute = parsedMin
       } else {
         minute = 0
@@ -382,27 +432,31 @@ public enum ReminderTimeInferrer {
     }
 
     // 3. 相对时段映射（无具体时刻时）
-    let periodRules: [(String, Int, Int)] = [
-      ("下班前", 18, 0),
-      ("今晚", 18, 0), ("今天晚上", 18, 0), ("傍晚", 18, 0),
-      ("明晚", 19, 0), ("明天晚上", 19, 0),
-      ("明早", 9, 0), ("明天早上", 9, 0), ("明天上午", 9, 0),
-      ("今早", 9, 0), ("今天上午", 9, 0),
-      ("下午", 14, 0),
-      ("上午", 9, 0),
-      ("中午", 12, 0),
-      ("晚上", 19, 0),
-    ]
-    for (token, hour, minute) in periodRules {
-      if text.contains(token) {
-        return (hour, minute, false, token)
-      }
+    for (token, hour, minute) in periodRules where text.contains(token) {
+      return (hour, minute, false, token)
     }
 
     return nil
   }
 
   // MARK: - Helpers
+
+  private static func resolveInferredYear(
+    forMonth targetMonth: Int,
+    explicitNextYear: Bool,
+    referenceStart: Date,
+    calendar: Calendar
+  ) -> Int {
+    let refComps = calendar.dateComponents([.year, .month], from: referenceStart)
+    let baseYear = refComps.year ?? calendar.component(.year, from: Date())
+    if explicitNextYear {
+      return baseYear + 1
+    }
+    if let refMonth = refComps.month, refMonth >= 11, targetMonth <= 2 {
+      return baseYear + 1
+    }
+    return baseYear
+  }
 
   private static func adjustHourForPeriod(_ rawHour: Int, period: String?) -> Int {
     guard let period else { return rawHour }
@@ -422,26 +476,12 @@ public enum ReminderTimeInferrer {
     }
   }
 
-  private static func makeDate(year: Int, month: Int, day: Int, calendar: Calendar) -> Date? {
-    guard (1...12).contains(month), (1...31).contains(day) else { return nil }
-    var comps = DateComponents()
-    comps.calendar = calendar
-    comps.timeZone = calendar.timeZone
-    comps.year = year
-    comps.month = month
-    comps.day = day
-    guard let date = calendar.date(from: comps) else { return nil }
-    let verified = calendar.dateComponents([.year, .month, .day], from: date)
-    guard verified.year == year, verified.month == month, verified.day == day else { return nil }
-    return calendar.startOfDay(for: date)
-  }
-
   private static func lastDayOfMonth(year: Int, month: Int, calendar: Calendar) -> Date? {
-    guard let firstDay = makeDate(year: year, month: month, day: 1, calendar: calendar),
+    guard let firstDay = FastTimeParser.makeVerifiedStartOfDay(year: year, month: month, day: 1, calendar: calendar),
           let range = calendar.range(of: .day, in: .month, for: firstDay) else {
       return nil
     }
-    return makeDate(year: year, month: month, day: range.count, calendar: calendar)
+    return FastTimeParser.makeVerifiedStartOfDay(year: year, month: month, day: range.count, calendar: calendar)
   }
 
   private static func parseSmallChineseOrArabicInt(_ raw: String) -> Int? {

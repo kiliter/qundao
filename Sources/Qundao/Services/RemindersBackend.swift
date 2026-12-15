@@ -9,18 +9,8 @@ import SwiftUI
 private enum ReminderHexColorCache {
   static let lock = NSLock()
   static var cache: [String: Color] = [:]
-}
 
-extension Color {
-  init(hexString: String) {
-    ReminderHexColorCache.lock.lock()
-    if let cached = ReminderHexColorCache.cache[hexString] {
-      ReminderHexColorCache.lock.unlock()
-      self = cached
-      return
-    }
-    ReminderHexColorCache.lock.unlock()
-
+  static func parseHexRGB(_ hexString: String) -> (r: Double, g: Double, b: Double)? {
     var value: UInt64 = 0
     var count = 0
     for scalar in hexString.unicodeScalars {
@@ -38,16 +28,31 @@ extension Color {
       value = (value << 4) | digit
       count += 1
     }
+    guard count == 6 else { return nil }
+    return (
+      r: Double((value >> 16) & 0xFF) / 255.0,
+      g: Double((value >> 8) & 0xFF) / 255.0,
+      b: Double(value & 0xFF) / 255.0
+    )
+  }
+}
 
-    guard count == 6 else {
-      self = P5.red
+extension Color {
+  init(hexString: String) {
+    ReminderHexColorCache.lock.lock()
+    if let cached = ReminderHexColorCache.cache[hexString] {
+      ReminderHexColorCache.lock.unlock()
+      self = cached
+      return
+    }
+    ReminderHexColorCache.lock.unlock()
+
+    guard let rgb = ReminderHexColorCache.parseHexRGB(hexString) else {
+      self = Color(.sRGB, red: 0.902, green: 0, blue: 0.071, opacity: 1.0)
       return
     }
 
-    let r = Double((value >> 16) & 0xFF) / 255.0
-    let g = Double((value >> 8) & 0xFF) / 255.0
-    let b = Double(value & 0xFF) / 255.0
-    let resolved = Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+    let resolved = Color(.sRGB, red: rgb.r, green: rgb.g, blue: rgb.b, opacity: 1.0)
 
     ReminderHexColorCache.lock.lock()
     if ReminderHexColorCache.cache.count >= 256 {
@@ -89,14 +94,10 @@ enum ReminderColorPalette {
   ]
 
   static func cgColor(from hex: String) -> CGColor {
-    let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-    guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else {
+    guard let rgb = ReminderHexColorCache.parseHexRGB(hex) else {
       return NSColor(srgbRed: 0.902, green: 0, blue: 0.071, alpha: 1.0).cgColor
     }
-    let r = CGFloat((value >> 16) & 0xFF) / 255.0
-    let g = CGFloat((value >> 8) & 0xFF) / 255.0
-    let b = CGFloat(value & 0xFF) / 255.0
-    return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0).cgColor
+    return NSColor(srgbRed: CGFloat(rgb.r), green: CGFloat(rgb.g), blue: CGFloat(rgb.b), alpha: 1.0).cgColor
   }
 }
 
@@ -105,16 +106,8 @@ enum ReminderURLHelper {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
 
-    if trimmed.lowercased().hasPrefix("message://") {
-      if let direct = URL(string: trimmed), direct.scheme != nil {
-        return direct
-      }
-      let startIdx = trimmed.index(trimmed.startIndex, offsetBy: "message://".count)
-      let payload = String(trimmed[startIdx...])
-        .replacingOccurrences(of: "<", with: "%3C")
-        .replacingOccurrences(of: ">", with: "%3E")
-        .replacingOccurrences(of: " ", with: "%20")
-      return URL(string: "message://\(payload)")
+    if MailURLBuilder.isMailDeepLink(trimmed) {
+      return MailURLBuilder.parseOrNormalizeMailURL(trimmed)
     }
 
     if let parsed = URL(string: trimmed), parsed.scheme != nil {
@@ -331,9 +324,21 @@ final class EventKitRemindersBackend: RemindersBackendProtocol, @unchecked Senda
     stateLock.withLock { cachedSources }
   }
 
+  private func invalidateCachedSources() {
+    stateLock.withLock { cachedSources = nil }
+  }
+
   func availableSources() -> [ReminderSourceInfo] {
     if let cached = readCachedSources() {
       return cached
+    }
+    if Thread.isMainThread {
+      ekQueue.async { [weak self] in
+        guard let self else { return }
+        let store = self.getEventStoreOnQueue()
+        _ = self.computeSources(from: store)
+      }
+      return []
     }
     return ekQueue.sync {
       let store = self.getEventStoreOnQueue()
@@ -610,7 +615,8 @@ final class EventKitRemindersBackend: RemindersBackendProtocol, @unchecked Senda
         forName: .EKEventStoreChanged,
         object: store,
         queue: nil
-      ) { _ in
+      ) { [weak self] _ in
+        self?.invalidateCachedSources()
         onChange()
       }
       self.observerLock.unlock()

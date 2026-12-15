@@ -147,6 +147,7 @@ final class WatchBridgeService {
       return e
     }()
     private var lastWrittenPayload: ExportPayload?
+    private var directorySecured = false
 
     init(fileURL: URL, log: EventLog) {
       self.fileURL = fileURL
@@ -204,19 +205,23 @@ final class WatchBridgeService {
       }
       do {
         let data = try encoder.encode(payload)
-        try Self.writeAtomically(data: data, to: fileURL)
+        try Self.writeAtomically(data: data, to: fileURL, directorySecured: &directorySecured)
         lastWrittenPayload = payload
       } catch {
+        directorySecured = false
         log.write("警告", "手表关注摘要导出失败", error.localizedDescription)
       }
     }
 
-    private static func writeAtomically(data: Data, to url: URL) throws {
+    private static func writeAtomically(data: Data, to url: URL, directorySecured: inout Bool) throws {
       let fm = FileManager.default
       let dir = url.deletingLastPathComponent()
-      try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      // 备份恢复或既有目录权限偏宽时，必须显式收紧为 0700。
-      try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+      if !directorySecured || !fm.fileExists(atPath: dir.path) {
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // 备份恢复或既有目录权限偏宽时，必须显式收紧为 0700。
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        directorySecured = true
+      }
 
       let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
       let tmpPath = tmp.path
@@ -542,40 +547,23 @@ final class WatchBridgeService {
     limit: Int = 4
   ) -> [ExportEvidence] {
     guard limit > 0 else { return [] }
-    let sortedAll = evidence.sorted {
-      $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp
-    }
-    let chosen: [Message]
+    let prioritizedMessages: [Message]
     if mergedTags.isEmpty {
-      chosen = Array(sortedAll.suffix(limit))
+      prioritizedMessages = []
     } else {
-      let prioritizedTags = mergedTags.sorted { lhs, rhs in
+      prioritizedMessages = mergedTags.sorted { lhs, rhs in
         if lhs.definite != rhs.definite { return lhs.definite }
         if lhs.message.timestamp != rhs.message.timestamp {
           return lhs.message.timestamp > rhs.message.timestamp
         }
         return lhs.id < rhs.id
-      }
-      var selected: [Message] = []
-      var selectedKeys: Set<String> = []
-      selected.reserveCapacity(limit)
-      for tag in prioritizedTags where selected.count < limit {
-        let msg = tag.message
-        if selectedKeys.insert(msg.key).inserted {
-          selected.append(msg)
-        }
-      }
-      if selected.count < limit {
-        for msg in sortedAll.reversed() where selected.count < limit {
-          if selectedKeys.insert(msg.key).inserted {
-            selected.append(msg)
-          }
-        }
-      }
-      chosen = selected.sorted {
-        $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp
-      }
+      }.map(\.message)
     }
+    let chosen = EvidenceExcerptSelector.selectMessages(
+      from: evidence,
+      prioritizedMessages: prioritizedMessages,
+      limit: limit
+    )
     return chosen.map { msg in
       ExportEvidence(
         sender: cleanText(msg.sender, maxChars: 24),
@@ -586,18 +574,6 @@ final class WatchBridgeService {
   }
 
   private static func cleanText(_ raw: String, maxChars: Int) -> String {
-    let normalized: String
-    if raw.utf8.contains(where: { $0 == 0x0A || $0 == 0x0D }) {
-      normalized = raw
-        .replacingOccurrences(of: "\r\n", with: " ")
-        .replacingOccurrences(of: "\n", with: " ")
-        .replacingOccurrences(of: "\r", with: " ")
-    } else {
-      normalized = raw
-    }
-    let collapsed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
-    if collapsed.count <= maxChars { return collapsed }
-    let idx = collapsed.index(collapsed.startIndex, offsetBy: max(1, maxChars - 1))
-    return String(collapsed[..<idx]) + "…"
+    EvidenceExcerptSelector.cleanSingleLineText(raw, maxChars: maxChars, includeEllipsisInLimit: true)
   }
 }

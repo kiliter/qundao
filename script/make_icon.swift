@@ -102,10 +102,16 @@ func drawIcon(pixels: Int) throws -> Data {
   return png
 }
 
+var preview1024Data: Data?
 for size in [16, 32, 128, 256, 512] {
   for density in [1, 2] {
+    let pixels = size * density
     let suffix = density == 2 ? "@2x" : ""
-    try drawIcon(pixels: size * density).write(
+    let pngData = try drawIcon(pixels: pixels)
+    if pixels == 1024 {
+      preview1024Data = pngData
+    }
+    try pngData.write(
       to: iconset.appendingPathComponent("icon_\(size)x\(size)\(suffix).png"))
   }
 }
@@ -118,5 +124,5 @@ guard encoder.terminationStatus == 0 else {
   throw NSError(domain: "群岛图标", code: 3, userInfo: [NSLocalizedDescriptionKey: "ICNS 打包失败"])
 }
 try Data(contentsOf: encodedIcon).write(to: output.appendingPathComponent("AppIcon.icns"), options: .atomic)
-try drawIcon(pixels: 1024).write(to: output.appendingPathComponent("AppIcon.png"), options: .atomic)
+try (preview1024Data ?? drawIcon(pixels: 1024)).write(to: output.appendingPathComponent("AppIcon.png"), options: .atomic)
 print("已生成群岛 P5 图标：\(output.path)")
