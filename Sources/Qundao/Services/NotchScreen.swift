@@ -44,7 +44,8 @@ struct NotchScreen: Identifiable, Equatable {
         metrics: NotchScreenMetrics(frame: screen.frame, visibleHeight: screen.visibleFrame.height,
           hasNotch: screen.safeAreaInsets.top > 0, notchWidth: cameraWidth,
           barHeight: max(32, screen.safeAreaInsets.top),
-          menuBarHeight: max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)))
+          menuBarHeight: max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY),
+          displayID: displayID))
     }
   }
 }
@@ -56,6 +57,7 @@ struct NotchScreenMetrics: Equatable {
   var notchWidth: CGFloat
   var barHeight: CGFloat
   var menuBarHeight: CGFloat = 0
+  var displayID: UInt32? = nil
 
   /// 无屏幕时仅用于宿主初始化，窗口保持隐藏，连接屏幕后立即替换。
   static let unavailable = NotchScreenMetrics(frame: CGRect(x: 0, y: 0, width: 800, height: 600),

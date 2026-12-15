@@ -44,15 +44,40 @@ struct IslandDisplayControls: View {
                in: 24...max(680, placeholders.width), onEditingChanged: placeholders.editingChanged)
           .accessibilityLabel("占位图标宽度")
         Text("\(Int(placeholders.width)) pt").monospacedDigit()
-        Button("跟随刘海") { placeholders.setCustomWidth(nil) }
+        Button("自动适应") { placeholders.setCustomWidth(nil) }
           .disabled(placeholders.customWidth == nil)
+      }
+      if placeholders.customWidth == nil, placeholders.hasWidePlaceholders, let status = alignmentStatusText {
+        Text(status.text)
+          .font(.caption)
+          .foregroundStyle(status.warning ? Color.orange : Color.secondary)
       }
       Button("添加占位图标") {
         controller?.arrangingPlaceholders = true
         placeholders.add()
       }
-      Text("拖动滑杆立即调整宽占位图标，点「跟随刘海」恢复等宽。添加时刘海自动下移。按住 ⌘ 拖动图标，摆好后关闭开关，刘海即恢复贴顶。点击占位图标可移除它。")
+      Text("自动模式下占位会根据右侧菜单栏图标实时伸缩，把左侧图标挡在刘海左边缘外，平时自动隐形。开启「摆放占位图标」时刘海下移并显形缩窄，按住 ⌘ 拖到紧靠刘海右侧的位置，关闭开关即自动贴合。点击占位区域可移除。")
         .font(.caption).foregroundStyle(.secondary)
+    }
+  }
+
+  private var alignmentStatusText: (text: String, warning: Bool)? {
+    if placeholders.isArranging {
+      return ("摆放模式中：已临时缩窄并显示半圆标记，拖到紧靠刘海右侧后关闭开关即可自动贴合。", false)
+    }
+    switch placeholders.alignmentState {
+    case .idle:
+      return nil
+    case .aligned:
+      return ("自动贴合中：已按右侧图标位置实时适配为 \(Int(placeholders.width)) pt。", false)
+    case .rightOverlap:
+      return ("右侧已有图标进入刘海下方：左侧图标已自动避让，可开启「摆放占位图标」把被遮挡的右侧图标拖到占位图标左侧。", true)
+    case .passedLeft:
+      return ("占位图标已被挤到刘海左侧并缩回最小宽度，请开启「摆放占位图标」将其拖回刘海右侧。", true)
+    case .clampedToMax:
+      return ("已达菜单栏安全宽度上限（\(Int(placeholders.width)) pt），防止占位被左侧应用菜单隐藏。", true)
+    case .waitingForTargetScreen:
+      return ("当前菜单栏焦点位于其他屏幕，已保留上次同屏适配宽度。", false)
     }
   }
 }

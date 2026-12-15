@@ -1,6 +1,102 @@
 import AppKit
 import Combine
 
+/// 刘海在目标屏幕上的避让几何目标。
+struct NotchPlaceholderTarget: Equatable {
+  let displayID: UInt32?
+  let screenFrame: CGRect
+  let hasNotch: Bool
+  let notchWidth: CGFloat
+  let padding: CGFloat
+
+  init(displayID: UInt32?, screenFrame: CGRect, hasNotch: Bool, notchWidth: CGFloat, padding: CGFloat = 6) {
+    self.displayID = displayID
+    self.screenFrame = screenFrame
+    self.hasNotch = hasNotch
+    self.notchWidth = notchWidth
+    self.padding = padding
+  }
+}
+
+/// 占位 `NSStatusItem` 所在系统窗口的瞬时位置快照。
+struct StatusItemScreenSnapshot: Equatable {
+  let itemFrame: CGRect
+  let windowDisplayID: UInt32?
+  let windowScreenFrame: CGRect
+  let windowScreenHasNotch: Bool
+  let isVisible: Bool
+}
+
+/// 自动贴合刘海占位的当前几何状态，用于在设置页向用户反馈。
+enum PlaceholderAlignmentState: Equatable {
+  case idle
+  case aligned
+  case rightOverlap
+  case passedLeft
+  case clampedToMax
+  case waitingForTargetScreen
+}
+
+/// 菜单栏占位宽度的纯几何计算器（无 AppKit 副作用，便于完整单元测试）。
+enum NotchPlaceholderGeometry {
+  static let minWidth: CGFloat = 24
+  static let arrangingWidth: CGFloat = 36
+  static let hysteresis: CGFloat = 2
+
+  struct Resolution: Equatable {
+    let width: CGFloat
+    let state: PlaceholderAlignmentState
+    let keepPrevious: Bool
+  }
+
+  static func resolve(target: NotchPlaceholderTarget, snapshot: StatusItemScreenSnapshot?,
+                      previousWidth: CGFloat? = nil) -> Resolution {
+    let fallback = max(minWidth, ceil(target.notchWidth))
+    guard let snapshot, snapshot.windowScreenFrame.width > 0 else {
+      return Resolution(width: previousWidth ?? fallback, state: .idle, keepPrevious: false)
+    }
+
+    let effectiveRightEdge: CGFloat
+    let sameScreen = target.displayID != nil && snapshot.windowDisplayID != nil
+      && target.displayID == snapshot.windowDisplayID
+    if sameScreen || (target.displayID == nil && target.screenFrame == snapshot.windowScreenFrame) {
+      effectiveRightEdge = snapshot.itemFrame.maxX
+    } else if !target.hasNotch && !snapshot.windowScreenHasNotch {
+      // 两块无物理刘海屏幕上的状态栏图标相对右边缘偏移一致，可安全映射。
+      let rightOffset = snapshot.windowScreenFrame.maxX - snapshot.itemFrame.maxX
+      effectiveRightEdge = target.screenFrame.maxX - rightOffset
+    } else {
+      // 跨屏且涉及物理刘海时，系统菜单栏在刘海处会跳格，保留上一次同屏测得的有效宽度。
+      return Resolution(width: previousWidth ?? fallback, state: .waitingForTargetScreen, keepPrevious: true)
+    }
+
+    let avoidMinX = target.screenFrame.midX - target.notchWidth / 2 - target.padding
+    let avoidMaxX = target.screenFrame.midX + target.notchWidth / 2 + target.padding
+
+    if effectiveRightEdge <= avoidMinX {
+      return Resolution(width: minWidth, state: .passedLeft, keepPrevious: false)
+    }
+
+    let leftMenuReserve = min(260, target.screenFrame.width * 0.25)
+    let spaceToLeftReserve = max(minWidth, effectiveRightEdge - (target.screenFrame.minX + leftMenuReserve))
+    let maxSafeWidth = min(max(target.notchWidth + target.padding * 2, target.screenFrame.width * 0.48),
+                           spaceToLeftReserve)
+
+    let needed = ceil(effectiveRightEdge - avoidMinX)
+    if needed > maxSafeWidth {
+      return Resolution(width: max(minWidth, floor(maxSafeWidth)), state: .clampedToMax, keepPrevious: false)
+    }
+    let width = max(minWidth, needed)
+    let state: PlaceholderAlignmentState = effectiveRightEdge < avoidMaxX ? .rightOverlap : .aligned
+    return Resolution(width: width, state: state, keepPrevious: false)
+  }
+
+  /// 带滞后阈值的平滑判定，避免 1pt 抖动触发递归布局。
+  static func shouldApply(current: CGFloat, target: CGFloat) -> Bool {
+    abs(current - target) >= hysteresis
+  }
+}
+
 @MainActor final class MenuPlaceholders: NSObject, ObservableObject {
   static let shared = MenuPlaceholders()
   private let key = "群岛.菜单栏占位图标"
@@ -11,13 +107,23 @@ import Combine
   private let widthKey = "群岛.占位图标自定宽度"
   @Published private(set) var customWidth: CGFloat?
   @Published private var compactWidth: CGFloat = 242
-  var width: CGFloat { customWidth ?? compactWidth }
+  @Published private(set) var adaptiveWidth: CGFloat?
+  @Published private(set) var alignmentState: PlaceholderAlignmentState = .idle
+  @Published private(set) var isArranging = false
+
+  var hasWidePlaceholders: Bool { !wideIDs.isEmpty }
+  var width: CGFloat { customWidth ?? adaptiveWidth ?? compactWidth }
 
   private var ids: [String]
   private let defaults: UserDefaults
   private var editingWidth = false
   private var savedWidth: CGFloat?
-  private var resizeScheduled = false
+  private var resizeWorkItem: DispatchWorkItem?
+  private var target: NotchPlaceholderTarget?
+  private var windowObservers: [String: [NSObjectProtocol]] = [:]
+  private var workspaceObserver: NSObjectProtocol?
+  private var lastResolvedWidths: [String: CGFloat] = [:]
+  private var visibilityBackoffCap: [String: CGFloat] = [:]
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
@@ -27,6 +133,25 @@ import Combine
     super.init()
     savedWidth = customWidth
     for id in ids { install(id) }
+    workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        // 切换前台 App 时左侧菜单宽度可能变化，清除旧回退上限并重新评估。
+        self.visibilityBackoffCap.removeAll()
+        self.scheduleResize(delayMs: 120)
+      }
+    }
+  }
+
+  deinit {
+    for observers in windowObservers.values {
+      for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+    if let workspaceObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
+    }
   }
 
   func add() {
@@ -36,19 +161,55 @@ import Combine
     install(id)
     ids.append(id)
     defaults.set(ids, forKey: key)
+    scheduleResize(delayMs: 50)
   }
 
+  /// 兼容旧入口：仅更新刘海宽度（用于单测或无屏幕上下文时）。
   func resize(to width: CGFloat) {
     guard compactWidth != width else { return }
     compactWidth = width
-    if customWidth == nil { scheduleResize() }
+    if let existing = target {
+      target = NotchPlaceholderTarget(displayID: existing.displayID, screenFrame: existing.screenFrame,
+                                      hasNotch: existing.hasNotch, notchWidth: width, padding: existing.padding)
+    }
+    if customWidth == nil { scheduleResize(delayMs: 16) }
+  }
+
+  /// 由 `NotchController` 同步目标屏幕几何与常态刘海宽度。
+  func updateTarget(_ newTarget: NotchPlaceholderTarget?) {
+    let changed = newTarget != target
+    target = newTarget
+    if let newTarget, compactWidth != newTarget.notchWidth {
+      compactWidth = newTarget.notchWidth
+    }
+    guard changed else { return }
+    visibilityBackoffCap.removeAll()
+    if customWidth == nil { scheduleResize(delayMs: 40) }
+  }
+
+  /// 切换「摆放占位图标」模式：摆放时显形并锁定紧凑宽度便于 ⌘ 拖动，关闭后隐形并自动贴合刘海。
+  func setArranging(_ arranging: Bool) {
+    guard isArranging != arranging else { return }
+    isArranging = arranging
+    updatePlaceholderAppearance()
+    if arranging {
+      applyLengthsImmediately()
+    } else {
+      visibilityBackoffCap.removeAll()
+      scheduleResize(delayMs: 60)
+    }
   }
 
   func setCustomWidth(_ value: CGFloat?) {
-    let next = value.map { max(24, $0.rounded()) }
+    let next = value.map { max(NotchPlaceholderGeometry.minWidth, $0.rounded()) }
     guard next != customWidth else { return }
     customWidth = next
-    scheduleResize()
+    if next != nil {
+      adaptiveWidth = nil
+      alignmentState = .idle
+    }
+    visibilityBackoffCap.removeAll()
+    scheduleResize(delayMs: 16)
     if !editingWidth { saveWidth() }
   }
 
@@ -64,40 +225,205 @@ import Combine
     savedWidth = customWidth
   }
 
-  // 拖动期间只向系统提交最新宽度；没有待更新的图标时不启动任务。
-  private func scheduleResize() {
-    guard !resizeScheduled, !items.isEmpty, !wideIDs.isEmpty else { return }
-    resizeScheduled = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
-      guard let self else { return }
-      self.resizeScheduled = false
-      let width = self.width
-      for id in self.wideIDs {
-        if let item = self.items[id], item.length != width { item.length = width }
+  private var isUserDraggingStatusItem: Bool {
+    NSEvent.modifierFlags.contains(.command) && (NSEvent.pressedMouseButtons & 1) != 0
+  }
+
+  private func scheduleResize(delayMs: Int = 80) {
+    guard !items.isEmpty, !wideIDs.isEmpty else {
+      adaptiveWidth = nil
+      alignmentState = .idle
+      return
+    }
+    resizeWorkItem?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.applyLengthsImmediately()
+    }
+    resizeWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: work)
+  }
+
+  private func applyLengthsImmediately() {
+    guard !items.isEmpty, !wideIDs.isEmpty else {
+      adaptiveWidth = nil
+      alignmentState = .idle
+      return
+    }
+    if isUserDraggingStatusItem {
+      scheduleResize(delayMs: 120)
+      return
+    }
+
+    // 手动固定宽度模式：所有宽占位图标统一设为 customWidth。
+    if let customWidth {
+      for id in wideIDs {
+        if let item = items[id], item.length != customWidth {
+          item.length = customWidth
+        }
+      }
+      return
+    }
+
+    // 摆放模式：临时锁定为紧凑宽度，避免拖动时图标反复伸缩甩手。
+    if isArranging {
+      let arrangingWidth = NotchPlaceholderGeometry.arrangingWidth
+      for id in wideIDs {
+        if let item = items[id], item.length != arrangingWidth {
+          item.length = arrangingWidth
+        }
+      }
+      return
+    }
+
+    // 自动适应模式：根据每个占位图标在屏幕上的实时右边缘反推贴合刘海左边缘所需宽度。
+    guard let target else {
+      for id in wideIDs {
+        if let item = items[id], item.length != compactWidth {
+          item.length = compactWidth
+        }
+      }
+      adaptiveWidth = nil
+      alignmentState = .idle
+      return
+    }
+
+    var primaryWidth: CGFloat?
+    var primaryState: PlaceholderAlignmentState = .idle
+
+    for id in ids where wideIDs.contains(id) {
+      guard let item = items[id] else { continue }
+      ensureWindowObserver(for: id, item: item)
+      let snapshot = captureSnapshot(for: item)
+
+      // 保护：如果检测到窗口被系统菜单栏隐藏（宽度过长撞到左侧 App 菜单），步进收缩避免消失。
+      if let snapshot, !snapshot.isVisible, item.length > NotchPlaceholderGeometry.minWidth {
+        let shrunk = max(NotchPlaceholderGeometry.minWidth, floor(item.length * 0.8))
+        visibilityBackoffCap[id] = shrunk
+        if NotchPlaceholderGeometry.shouldApply(current: item.length, target: shrunk) {
+          item.length = shrunk
+        }
+        lastResolvedWidths[id] = shrunk
+        if primaryWidth == nil {
+          primaryWidth = shrunk
+          primaryState = .clampedToMax
+        }
+        continue
+      }
+
+      let resolution = NotchPlaceholderGeometry.resolve(
+        target: target, snapshot: snapshot, previousWidth: lastResolvedWidths[id])
+      var resolvedWidth = resolution.width
+      var resolvedState = resolution.state
+      if let cap = visibilityBackoffCap[id], resolvedWidth > cap {
+        resolvedWidth = cap
+        resolvedState = .clampedToMax
+      }
+
+      if !resolution.keepPrevious {
+        lastResolvedWidths[id] = resolvedWidth
+      }
+      if NotchPlaceholderGeometry.shouldApply(current: item.length, target: resolvedWidth) {
+        item.length = resolvedWidth
+      }
+
+      // 优先展示最活跃的占位图标状态（正在避让刘海的项优先于已被挤到左侧的项）。
+      if primaryWidth == nil || (primaryState == .passedLeft && resolvedState != .passedLeft) {
+        primaryWidth = resolvedWidth
+        primaryState = resolvedState
+      }
+    }
+
+    adaptiveWidth = primaryWidth
+    alignmentState = primaryState
+  }
+
+  private func captureSnapshot(for item: NSStatusItem) -> StatusItemScreenSnapshot? {
+    guard let window = item.button?.window, let screen = window.screen ?? NSScreen.main else {
+      return nil
+    }
+    let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    let visible = window.isVisible && window.frame.width > 0
+      && window.occlusionState.contains(.visible)
+    return StatusItemScreenSnapshot(
+      itemFrame: window.frame,
+      windowDisplayID: displayID,
+      windowScreenFrame: screen.frame,
+      windowScreenHasNotch: screen.safeAreaInsets.top > 0,
+      isVisible: visible)
+  }
+
+  private func updatePlaceholderAppearance() {
+    for (id, item) in items {
+      applyAppearance(to: item, isWide: wideIDs.contains(id))
+    }
+  }
+
+  private func applyAppearance(to item: NSStatusItem, isWide: Bool) {
+    // 宽占位图标平时隐形（透明可点），避免露在刘海右侧空白菜单栏；摆放模式或旧版小图标显示半圆标记。
+    let shouldShowGlyph = isArranging || !isWide
+    if shouldShowGlyph {
+      let image = NSImage(systemSymbolName: "circle.bottomhalf.filled", accessibilityDescription: "群岛占位图标")
+      image?.isTemplate = true
+      item.button?.image = image
+    } else {
+      item.button?.image = nil
+    }
+    item.button?.toolTip = isWide ? "群岛刘海占位（点击可移除）" : "群岛占位图标"
+  }
+
+  private func ensureWindowObserver(for id: String, item: NSStatusItem) {
+    guard windowObservers[id] == nil, let window = item.button?.window else { return }
+    let names: [NSNotification.Name] = [
+      NSWindow.didMoveNotification,
+      NSWindow.didChangeScreenNotification,
+      NSWindow.didChangeOcclusionStateNotification
+    ]
+    windowObservers[id] = names.map { name in
+      NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          guard let self, self.customWidth == nil, !self.isArranging else { return }
+          self.scheduleResize(delayMs: 80)
+        }
       }
     }
   }
 
+  private func removeWindowObserver(for id: String) {
+    guard let observers = windowObservers.removeValue(forKey: id) else { return }
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+  }
+
   private func install(_ id: String) {
-    let item = NSStatusBar.system.statusItem(withLength: wideIDs.contains(id) ? width : NSStatusItem.squareLength)
+    let isWide = wideIDs.contains(id)
+    let initialLength: CGFloat = {
+      guard isWide else { return NSStatusItem.squareLength }
+      if let customWidth { return customWidth }
+      if isArranging { return NotchPlaceholderGeometry.arrangingWidth }
+      return width
+    }()
+    let item = NSStatusBar.system.statusItem(withLength: initialLength)
     item.autosaveName = "群岛占位." + id
-    let image = NSImage(systemSymbolName: "circle.bottomhalf.filled", accessibilityDescription: "群岛占位图标")
-    image?.isTemplate = true
-    item.button?.image = image
-    item.button?.toolTip = "群岛占位图标"
+    applyAppearance(to: item, isWide: isWide)
     let menu = NSMenu()
     let remove = menu.addItem(withTitle: "移除此占位图标", action: #selector(removeItem(_:)), keyEquivalent: "")
     remove.target = self
     remove.representedObject = id
     item.menu = menu
     items[id] = item
+    if isWide {
+      ensureWindowObserver(for: id, item: item)
+    }
   }
 
   @objc private func removeItem(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String, let item = items.removeValue(forKey: id) else { return }
+    removeWindowObserver(for: id)
+    lastResolvedWidths.removeValue(forKey: id)
+    visibilityBackoffCap.removeValue(forKey: id)
     NSStatusBar.system.removeStatusItem(item)
     if wideIDs.remove(id) != nil { defaults.set(Array(wideIDs), forKey: wideKey) }
     ids.removeAll { $0 == id }
     defaults.set(ids, forKey: key)
+    scheduleResize(delayMs: 40)
   }
 }

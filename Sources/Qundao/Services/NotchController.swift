@@ -46,7 +46,12 @@ enum NotchTab: Equatable {
   var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
   var arrangingPlaceholders = false {
-    didSet { if oldValue != arrangingPlaceholders { layout() } }
+    didSet {
+      if oldValue != arrangingPlaceholders {
+        layout()
+        MenuPlaceholders.shared.setArranging(arrangingPlaceholders)
+      }
+    }
   }
 
   private func currentPanelFrame(_ size: CGSize) -> CGRect {
@@ -227,7 +232,7 @@ enum NotchTab: Equatable {
       _ = store.remindersStore.authState
       _ = store.upstreamHealth.hasIssue
       _ = store.upstreamHealth.compactLabel
-      return layout.compactWidth
+      return layout.idleWidth
     } onChange: { [weak self] in
       Task { @MainActor in
         guard let self else { return }
@@ -241,7 +246,20 @@ enum NotchTab: Equatable {
         self.observeSizes()
       }
     }
-    MenuPlaceholders.shared.resize(to: width)
+    syncPlaceholderTarget(notchWidth: width)
+  }
+
+  private func syncPlaceholderTarget(notchWidth: CGFloat? = nil) {
+    guard currentScreen != nil else {
+      MenuPlaceholders.shared.updateTarget(nil)
+      return
+    }
+    // 默认锚定常态收起宽度 idleWidth，避免 AI 摘要短时活跃变宽导致菜单栏图标反复横跳。
+    MenuPlaceholders.shared.updateTarget(NotchPlaceholderTarget(
+      displayID: metrics.displayID,
+      screenFrame: metrics.frame,
+      hasNotch: metrics.hasNotch,
+      notchWidth: notchWidth ?? barLayout.idleWidth))
   }
   private func observeDisplay() {
     let previous = store.preferences.notchDisplayID
@@ -265,6 +283,7 @@ enum NotchTab: Equatable {
       hoverTask?.cancel()
       collapseTask?.cancel()
       panel.orderOut(nil)
+      syncPlaceholderTarget()
       return
     }
     if changed {
@@ -273,6 +292,7 @@ enum NotchTab: Equatable {
     }
     if selected.metrics != metrics { metrics = selected.metrics }
     layout()
+    syncPlaceholderTarget()
     panel.orderFrontRegardless()
     if changed, expanded, !pinned, !mouseInside { scheduleCollapse() }
   }
