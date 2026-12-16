@@ -12,6 +12,7 @@ struct ReminderRowDisplayInfo: Equatable, Sendable {
   let hasURL: Bool
   let isMailLink: Bool
   let isWeChatLink: Bool
+  let isPulseLink: Bool
   let calendarTitle: String?
   let calendarColorHex: String
   let listColor: Color
@@ -142,6 +143,7 @@ final class RemindersStore {
   @ObservationIgnored let nowProvider: () -> Date
   @ObservationIgnored var urlOpener: ((URL) -> Void)?
   @ObservationIgnored var wechatDeepLinkHandler: ((String, String, String) -> Void)?
+  @ObservationIgnored var pulseDeepLinkHandler: ((String) -> Void)?
   @ObservationIgnored var onWatchedRemindersChanged: (() -> Void)?
   @ObservationIgnored var onRemindersCatalogOrItemsChanged: (() -> Void)?
 
@@ -247,6 +249,13 @@ final class RemindersStore {
       guard oldValue != preferredMailTargetCalendarID else { return }
       if let cleanValue {
         defaults.set(cleanValue, forKey: Self.mailTargetCalendarKey)
+        // 在智能视图下修改默认写入列表时，同步更新快速新建栏的默认目标列表。
+        if case .smart = selection,
+           (cachedCalendarById[cleanValue]?.allowsModifications == true
+             || writableCalendars.contains(where: { $0.id == cleanValue }))
+        {
+          quickCalendarId = cleanValue
+        }
       } else {
         defaults.removeObject(forKey: Self.mailTargetCalendarKey)
       }
@@ -326,6 +335,7 @@ final class RemindersStore {
   @ObservationIgnored private var hasFetchedAvailableSources = false
   @ObservationIgnored var cachedReminderByExternalId: [String: ReminderItem] = [:]
   @ObservationIgnored var cachedMailReminderByMessageID: [String: ReminderItem] = [:]
+  @ObservationIgnored var cachedPulseReminderByAlertID: [String: ReminderItem] = [:]
   private var cachedAvailableSources: [ReminderSourceInfo] = []
   private var cachedWritableCalendars: [ReminderCalendarItem] = []
   private var cachedCalendarById: [String: ReminderCalendarItem] = [:]
@@ -371,12 +381,14 @@ final class RemindersStore {
     defaults: UserDefaults = .standard,
     urlOpener: ((URL) -> Void)? = nil,
     wechatDeepLinkHandler: ((String, String, String) -> Void)? = nil,
+    pulseDeepLinkHandler: ((String) -> Void)? = nil,
     nowProvider: @escaping () -> Date = { Date() }
   ) {
     self.defaults = defaults
     self.nowProvider = nowProvider
     self.urlOpener = urlOpener
     self.wechatDeepLinkHandler = wechatDeepLinkHandler
+    self.pulseDeepLinkHandler = pulseDeepLinkHandler
     let resolvedUrgent = urgentStore ?? UrgentMetadataStore(defaults: defaults)
     self.urgentStore = resolvedUrgent
     let resolvedBackend = backend ?? EventKitRemindersBackend(urgentStore: resolvedUrgent)
@@ -683,6 +695,7 @@ final class RemindersStore {
     var extMap: [String: ReminderItem] = [:]
     extMap.reserveCapacity(reminders.count)
     var mailMsgMap: [String: ReminderItem] = [:]
+    var pulseAlertMap: [String: ReminderItem] = [:]
     var indexMap: [String: Int] = [:]
     indexMap.reserveCapacity(reminders.count)
     var displayMap: [String: ReminderRowDisplayInfo] = [:]
@@ -707,6 +720,11 @@ final class RemindersStore {
       if let mailMsgID = MailURLBuilder.extractMessageID(from: item.urlString) {
         if mailMsgMap[mailMsgID] == nil || (!item.isCompleted && mailMsgMap[mailMsgID]?.isCompleted == true) {
           mailMsgMap[mailMsgID] = item
+        }
+      }
+      if let pulseAlertID = PulseDeepLinkBuilder.parse(item.urlString) {
+        if pulseAlertMap[pulseAlertID] == nil || (!item.isCompleted && pulseAlertMap[pulseAlertID]?.isCompleted == true) {
+          pulseAlertMap[pulseAlertID] = item
         }
       }
 
@@ -745,6 +763,7 @@ final class RemindersStore {
     cachedReminderIndexById = indexMap
     cachedReminderByExternalId = extMap
     cachedMailReminderByMessageID = mailMsgMap
+    cachedPulseReminderByAlertID = pulseAlertMap
     if cachedReminderById != remMap {
       cachedReminderById = remMap
     }
@@ -894,6 +913,13 @@ final class RemindersStore {
     if let newMailID = MailURLBuilder.extractMessageID(from: newItem.urlString) {
       cachedMailReminderByMessageID[newMailID] = newItem
     }
+    if let oldPulseID = PulseDeepLinkBuilder.parse(oldItem.urlString),
+       cachedPulseReminderByAlertID[oldPulseID]?.id == oldItem.id {
+      cachedPulseReminderByAlertID.removeValue(forKey: oldPulseID)
+    }
+    if let newPulseID = PulseDeepLinkBuilder.parse(newItem.urlString) {
+      cachedPulseReminderByAlertID[newPulseID] = newItem
+    }
     if let parsedWeChat = WeChatDeepLinkBuilder.parse(newItem.urlString), !parsedWeChat.recordID.isEmpty {
       if wechatReminderIDByRecordID[parsedWeChat.recordID] != newItem.id {
         wechatReminderIDByRecordID[parsedWeChat.recordID] = newItem.id
@@ -1010,6 +1036,7 @@ final class RemindersStore {
       hasURL: hasURL,
       isMailLink: item.isMailLink,
       isWeChatLink: item.isWeChatLink,
+      isPulseLink: item.isPulseLink,
       calendarTitle: cal?.title,
       calendarColorHex: colorHex,
       listColor: Color(hexString: colorHex)
@@ -1297,13 +1324,10 @@ final class RemindersStore {
         }
 
         if self.quickCalendarId == nil || self.cachedCalendarById[self.quickCalendarId ?? ""] == nil {
-          let writablePool = self.writableCalendars
-          let nextCalId = writablePool.first(where: \.isDefault)?.id
-            ?? writablePool.first?.id
-            ?? self.calendars.first(where: \.isDefault)?.id
-            ?? self.calendars.first?.id
-          if self.quickCalendarId != nextCalId {
-            self.quickCalendarId = nextCalId
+          let nextCalId = self.preferredNotchCreationCalendarID
+          let resolved = nextCalId.isEmpty ? nil : nextCalId
+          if self.quickCalendarId != resolved {
+            self.quickCalendarId = resolved
           }
         }
 
@@ -1465,18 +1489,13 @@ final class RemindersStore {
       return
     }
 
-    let writablePool = writableCalendars
     let targetCalId: String = {
       if let qid = quickCalendarId,
          let qCal = cachedCalendarById[qid],
          qCal.allowsModifications {
         return qid
       }
-      return writablePool.first(where: \.isDefault)?.id
-        ?? writablePool.first?.id
-        ?? calendars.first(where: \.isDefault)?.id
-        ?? calendars.first?.id
-        ?? ""
+      return preferredNotchCreationCalendarID
     }()
 
     var dueDate = quickDueDate
@@ -1512,6 +1531,79 @@ final class RemindersStore {
     } catch {
       errorBanner = "创建提醒失败：\(error.localizedDescription)"
     }
+  }
+
+  /// 刘海快速新建待办的推荐默认列表：优先使用用户指定的默认写入列表，其次取已纳入刘海 `[今/待]` 监控的可写列表。
+  var preferredNotchCreationCalendarID: String {
+    let writablePool = writableCalendars
+    if let pref = preferredMailTargetCalendarID,
+       !pref.isEmpty,
+       writablePool.contains(where: { $0.id == pref })
+    {
+      return pref
+    }
+    let watchedWritable = writablePool.filter { watchedCalendarIDs.contains($0.id) }
+    if let watchedDefault = watchedWritable.first(where: \.isDefault) {
+      return watchedDefault.id
+    }
+    if let firstWatched = watchedWritable.first {
+      return firstWatched.id
+    }
+    return writablePool.first(where: \.isDefault)?.id
+      ?? writablePool.first?.id
+      ?? calendars.first(where: \.isDefault)?.id
+      ?? calendars.first?.id
+      ?? ""
+  }
+
+  /// 供刘海「＋ 待办」弹窗直接创建本机 EventKit 提醒事项并即时同步列表与撤销栈。
+  @discardableResult
+  func createReminderFromNotch(
+    title: String,
+    notes: String = "",
+    calendarID: String? = nil,
+    dueDate: Date? = nil,
+    hasTime: Bool = false,
+    dueTimeHour: Int = 9,
+    dueTimeMinute: Int = 0,
+    priority: ReminderPriority = .none
+  ) async throws -> ReminderItem {
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+    let writablePool = writableCalendars
+    let resolvedCalID: String = {
+      if let cid = calendarID,
+         !cid.isEmpty,
+         let cal = cachedCalendarById[cid] ?? writablePool.first(where: { $0.id == cid }),
+         cal.allowsModifications
+      {
+        return cid
+      }
+      return preferredNotchCreationCalendarID
+    }()
+
+    let draft = ReminderDraft(
+      calendarId: resolvedCalID,
+      title: trimmedTitle,
+      notes: trimmedNotes,
+      dueDate: dueDate,
+      hasTime: dueDate != nil ? hasTime : false,
+      dueTimeHour: dueTimeHour,
+      dueTimeMinute: dueTimeMinute,
+      isUrgent: false,
+      recurrence: .none,
+      earlyReminder: .none,
+      priority: priority
+    )
+
+    let created = try await withSelfWriteSuppression {
+      try await backend.createReminder(draft)
+    }
+    reminders.insert(created, at: 0)
+    selectedReminderId = created.id
+    pushUndoAction(.deleteCreated(id: created.id))
+    showHud("已创建提醒「\(created.title)」", tag: "EventKit", canUndo: true)
+    return created
   }
 
   func applyDuePreset(_ preset: ReminderDuePreset, to reminderID: String) async {
@@ -1791,11 +1883,8 @@ final class RemindersStore {
           selection = .smart(.today)
         }
         if quickCalendarId == id {
-          let writablePool = calendars.filter(\.allowsModifications)
-          quickCalendarId = writablePool.first(where: \.isDefault)?.id
-            ?? writablePool.first?.id
-            ?? calendars.first(where: \.isDefault)?.id
-            ?? calendars.first?.id
+          let nextCalId = preferredNotchCreationCalendarID
+          quickCalendarId = nextCalId.isEmpty ? nil : nextCalId
         }
       }
       if let sel = selectedReminderId, cachedReminderById[sel] == nil {
@@ -1829,6 +1918,11 @@ final class RemindersStore {
     if let parsedWeChat = WeChatDeepLinkBuilder.parse(trimmed),
        let wechatDeepLinkHandler {
       wechatDeepLinkHandler(parsedWeChat.accountID, parsedWeChat.groupID, parsedWeChat.recordID)
+      return
+    }
+    if let parsedPulseAlertID = PulseDeepLinkBuilder.parse(trimmed),
+       let pulseDeepLinkHandler {
+      pulseDeepLinkHandler(parsedPulseAlertID)
       return
     }
     guard let url = ReminderURLHelper.parseURL(trimmed) else { return }

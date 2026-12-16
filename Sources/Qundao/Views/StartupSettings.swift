@@ -14,59 +14,84 @@ struct StartupSettings: View {
   }
 
   var body: some View {
-    P5SectionTitle("启动与 Dock")
-    Toggle(
-      "开机自启",
-      isOn: Binding(
-        get: { loginItem.requested },
-        set: { enabled in Task { await loginItem.setEnabled(enabled) } }
-      )
-    )
-    .disabled(loginItem.changing)
+    VStack(alignment: .leading, spacing: 10) {
+      P5SectionTitle("启动与 Dock 常驻")
 
-    Text("登录 Mac 时自动打开群岛。").font(.caption).foregroundStyle(.secondary)
-    if loginItem.needsApproval {
-      Text("尚未生效：请在系统设置的登录项中允许群岛。")
-        .font(.caption).foregroundStyle(P5.red)
-      Button("打开系统登录项设置") { SMAppService.openSystemSettingsLoginItems() }
-    }
-    if let error = loginItem.error {
-      P5StatusNotice(text: error, isError: true)
-    }
+      P5SettingsGroup {
+        P5SettingsToggleRow(
+          title: "开机自启",
+          subtitle: "登录当前 Mac 账号时自动启动群岛。",
+          isOn: Binding(
+            get: { loginItem.requested },
+            set: { enabled in Task { await loginItem.setEnabled(enabled) } }
+          ),
+          disabled: loginItem.changing
+        )
 
-    VStack(alignment: .leading, spacing: 8) {
-      Text("Dock 图标与后台运行")
-        .font(.system(size: 12.5, weight: .heavy))
-        .foregroundStyle(P5.ink)
+        if loginItem.needsApproval || loginItem.error != nil {
+          VStack(alignment: .leading, spacing: 6) {
+            if loginItem.needsApproval {
+              HStack(spacing: 8) {
+                Text("尚未生效：请在系统设置的「登录项」中允许群岛。")
+                  .font(.system(size: 11, weight: .semibold))
+                  .foregroundStyle(P5.red)
+                Spacer()
+                Button("打开系统登录项") {
+                  SMAppService.openSystemSettingsLoginItems()
+                }
+                .buttonStyle(P5ButtonStyle(compact: true))
+              }
+            }
+            if let error = loginItem.error {
+              P5StatusNotice(text: error, isError: true)
+            }
+          }
+          .padding(.horizontal, 14)
+          .padding(.bottom, 10)
+        }
 
-      P5SegmentedOptionRow(
-        options: Array(DockVisibilityMode.allCases),
-        selected: currentDockMode,
-        title: \.displayTitle,
-        onSelect: applyDockMode
-      )
+        P5SettingsDivider()
 
-      Text(currentDockMode.detailDescription)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+        P5SettingsToggleRow(
+          title: "下次打开应用时自动恢复监听",
+          subtitle: "按已选账号与白名单规则恢复后台工作，不修改微信已读状态。",
+          isOn: store.preferenceBinding(\.autoStart)
+        )
 
-      if let dockError {
-        P5StatusNotice(text: dockError, isError: true)
+        P5SettingsDivider()
+
+        VStack(alignment: .leading, spacing: 8) {
+          Text("Dock 图标与后台运行")
+            .font(.system(size: 12.5, weight: .bold))
+            .foregroundStyle(P5.ink)
+
+          P5SegmentedOptionRow(
+            options: Array(DockVisibilityMode.allCases),
+            selected: currentDockMode,
+            title: \.displayTitle,
+            onSelect: applyDockMode
+          )
+
+          Text(currentDockMode.detailDescription)
+            .font(.system(size: 11))
+            .foregroundStyle(P5.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+          if let dockError {
+            P5StatusNotice(text: dockError, isError: true)
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
       }
     }
-    .padding(.vertical, 2)
-
-    Toggle("下次打开应用时自动恢复监听", isOn: store.preferenceBinding(\.autoStart))
-    Text("恢复监听会按已选账号和规则工作，不修改微信的已读状态。")
-      .font(.caption).foregroundStyle(.secondary)
-      // 独立页面宿主会被缓存，仅在当前可见或重新选中时读取系统最新登录项状态。
-      .onAppear { loginItem.refresh() }
-      .onChange(of: pageActive) { _, active in if active { loginItem.refresh() } }
-      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-        guard pageActive else { return }
-        loginItem.refresh()
-      }
+    // 独立页面宿主会被缓存，仅在当前可见或重新选中时读取系统最新登录项状态。
+    .onAppear { loginItem.refresh() }
+    .onChange(of: pageActive) { _, active in if active { loginItem.refresh() } }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      guard pageActive else { return }
+      loginItem.refresh()
+    }
   }
 
   private func applyDockMode(_ mode: DockVisibilityMode) {

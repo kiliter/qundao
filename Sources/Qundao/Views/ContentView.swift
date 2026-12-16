@@ -164,12 +164,35 @@ final class PageContainerView: NSView {
 
   @MainActor private func makeHost(_ page: Page) {
     if hosts[page] == nil {
-      let root = AnyView(PageRoot(page: page, visibility: visibility).environment(store).tint(P5.red)
-        .foregroundStyle(P5.ink).buttonStyle(P5ButtonStyle()).environment(\.colorScheme, .light))
       let host: NSView
       switch page {
-      case .rules, .appearance, .connection: host = SettingsScrollView(content: root)
+      case .rules, .appearance, .connection:
+        let headerView = AnyView(
+          SettingsHeaderRoot(page: page)
+            .environment(store)
+            .tint(P5.red)
+            .foregroundStyle(P5.ink)
+            .buttonStyle(P5ButtonStyle())
+            .environment(\.colorScheme, .light)
+        )
+        let bodyView = AnyView(
+          PageRoot(page: page, visibility: visibility)
+            .environment(store)
+            .tint(P5.red)
+            .foregroundStyle(P5.ink)
+            .buttonStyle(P5ButtonStyle())
+            .environment(\.colorScheme, .light)
+        )
+        host = SettingsPageHostView(header: headerView, content: bodyView)
       default:
+        let root = AnyView(
+          PageRoot(page: page, visibility: visibility)
+            .environment(store)
+            .tint(P5.red)
+            .foregroundStyle(P5.ink)
+            .buttonStyle(P5ButtonStyle())
+            .environment(\.colorScheme, .light)
+        )
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
         // 页面宿主位于详情栏内部，由外层 SwiftUI 处理工具栏安全区。
@@ -183,6 +206,41 @@ final class PageContainerView: NSView {
       host.autoresizingMask = []
       host.frame = bounds
       hosts[page] = host
+    }
+  }
+}
+
+private struct SettingsHeaderRoot: View {
+  let page: Page
+  @Environment(AppStore.self) private var store
+
+  private var subtitle: String {
+    switch page {
+    case .rules:
+      return "让与你有关的消息，准确地找到你。"
+    case .appearance:
+      return "把关注留在眼前，让提醒与后台机能巡检恰到好处。"
+    default:
+      return "连接消息来源，选择适合你的模型。"
+    }
+  }
+
+  var body: some View {
+    P5PageHeader(title: page.rawValue, subtitle: subtitle) {
+      if page == .appearance {
+        HStack(spacing: 8) {
+          Button(store.pulseAlertStore.isChecking ? "巡检中…" : "立即机能巡检") {
+            Task { await store.pulseAlertStore.checkOnce(manual: true) }
+          }
+          .buttonStyle(P5ButtonStyle(compact: true))
+          .disabled(store.pulseAlertStore.isChecking)
+
+          Button("预览刘海") {
+            NotchController.shared?.expand(pin: true)
+          }
+          .buttonStyle(P5ButtonStyle(kind: .primary, compact: true))
+        }
+      }
     }
   }
 }
@@ -212,26 +270,21 @@ private struct PageRoot: View {
     case .groups: GroupsPage()
     case .logs: LogsPage(active: active)
     default:
-      // 偏好设置页由 PageContainerView 放进 AppKit 滚动视图（SettingsScrollView），这里只给内容。
-      VStack(alignment: .leading, spacing: 0) {
-        PageHeading(title: page.rawValue, subtitle: settingsSubtitle)
-        VStack(alignment: .leading, spacing: 22) {
-          switch page {
-          case .rules: RulesPage()
-          case .appearance: AppearancePage()
-          case .connection: ConnectionPage()
-          default: EmptyView()
-          }
-        }.padding(24).frame(maxWidth: 1100, alignment: .leading)
-          .frame(maxWidth: .infinity, alignment: .topLeading)
-      }.background(P5.mainPaper)
-    }
-  }
-  private var settingsSubtitle: String {
-    switch page {
-    case .rules: return "让与你有关的消息，准确地找到你。"
-    case .appearance: return "把关注留在眼前，让提醒恰到好处。"
-    default: return "连接消息来源，选择适合你的模型。"
+      // 偏好设置页顶栏已固定在 SettingsPageHostView 上半部分，此处仅承载下半部分可滚动设置卡片。
+      VStack(alignment: .leading, spacing: 20) {
+        switch page {
+        case .rules: RulesPage()
+        case .appearance: AppearancePage()
+        case .connection: ConnectionPage()
+        default: EmptyView()
+        }
+      }
+      .padding(.horizontal, 28)
+      .padding(.top, 22)
+      .padding(.bottom, 30)
+      .frame(maxWidth: 1240, alignment: .leading)
+      .frame(maxWidth: .infinity, alignment: .top)
+      .background(P5.mainPaper)
     }
   }
 }
@@ -380,6 +433,66 @@ struct AttentionDetail: View {
       }
     }
     transcriptMessages = byKey.values.sorted { $0.timestamp < $1.timestamp }
+  }
+}
+
+/// 偏好设置页双段宿主：上半部分固定 `P5PageHeader` 页眉不随滚动消失，下半部分由 AppKit `SettingsScrollView` 独立流畅滚动。
+final class SettingsPageHostView: NSView {
+  private final class HeaderHeightSink { weak var target: SettingsPageHostView? }
+  private let headerHost: NSHostingView<AnyView>
+  private let scrollView: SettingsScrollView
+  private var headerHeight: CGFloat = 104
+
+  override var isFlipped: Bool { true }
+
+  init(header: AnyView, content: AnyView) {
+    let sink = HeaderHeightSink()
+    let measuredHeader = AnyView(
+      header
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { proxy in
+          Color.clear
+            .onAppear { sink.target?.headerMeasured(proxy.size.height) }
+            .onChange(of: proxy.size.height) { _, height in sink.target?.headerMeasured(height) }
+        })
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    )
+    headerHost = NSHostingView(rootView: measuredHeader)
+    headerHost.sizingOptions = []
+    headerHost.safeAreaRegions = []
+    headerHost.translatesAutoresizingMaskIntoConstraints = true
+
+    scrollView = SettingsScrollView(content: content)
+    scrollView.translatesAutoresizingMaskIntoConstraints = true
+
+    super.init(frame: .zero)
+    sink.target = self
+    wantsLayer = true
+    clipsToBounds = true
+    addSubview(scrollView)
+    addSubview(headerHost)
+  }
+
+  required init?(coder: NSCoder) { fatalError("不使用归档初始化") }
+
+  private func headerMeasured(_ height: CGFloat) {
+    guard height > 20, abs(height - headerHeight) > 0.5 else { return }
+    headerHeight = height
+    needsLayout = true
+  }
+
+  override func layout() {
+    super.layout()
+    let w = bounds.width
+    let h = min(bounds.height, max(72, headerHeight))
+    let targetHeaderFrame = NSRect(x: 0, y: 0, width: w, height: h)
+    if headerHost.frame != targetHeaderFrame {
+      headerHost.frame = targetHeaderFrame
+    }
+    let targetScrollFrame = NSRect(x: 0, y: h, width: w, height: max(0, bounds.height - h))
+    if scrollView.frame != targetScrollFrame {
+      scrollView.frame = targetScrollFrame
+    }
   }
 }
 

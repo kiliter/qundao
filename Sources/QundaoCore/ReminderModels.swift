@@ -564,6 +564,10 @@ public struct ReminderItem: Identifiable, Equatable, Hashable, Codable, Sendable
     WeChatDeepLinkBuilder.parse(urlString) != nil
   }
 
+  public var isPulseLink: Bool {
+    PulseDeepLinkBuilder.parse(urlString) != nil
+  }
+
   public static var gregorianCalendar: Calendar {
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = .autoupdatingCurrent
@@ -950,5 +954,42 @@ public enum WeChatDeepLinkBuilder {
       return nil
     }
     return (accountID: accountID, groupID: groupID, recordID: recordID)
+  }
+}
+
+// MARK: - System Pulse Alert Deep Link Builder
+
+public enum PulseDeepLinkBuilder {
+  private static let strictQueryValueAllowed: CharacterSet = {
+    var set = CharacterSet.alphanumerics
+    set.insert(charactersIn: "-._~")
+    return set
+  }()
+
+  public static func buildURLString(alertID: String) -> String {
+    let cleanID = alertID.trimmingCharacters(in: .whitespacesAndNewlines)
+    let encoded = cleanID.addingPercentEncoding(withAllowedCharacters: strictQueryValueAllowed) ?? cleanID
+    return "qundao://pulse?alert=\(encoded)"
+  }
+
+  public static func parse(_ urlString: String) -> String? {
+    guard !urlString.isEmpty else { return nil }
+    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > 14,
+          trimmed.range(of: "qundao://pulse", options: [.anchored, .caseInsensitive]) != nil,
+          let comps = URLComponents(string: trimmed),
+          comps.scheme?.lowercased() == "qundao",
+          comps.host?.lowercased() == "pulse",
+          let items = comps.queryItems
+    else {
+      return nil
+    }
+    guard let alertID = items.first(where: { $0.name == "alert" })?.value?
+      .trimmingCharacters(in: .whitespacesAndNewlines),
+      !alertID.isEmpty
+    else {
+      return nil
+    }
+    return alertID
   }
 }

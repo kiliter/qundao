@@ -13,6 +13,8 @@ INSTALLED_BUNDLE="/Applications/群岛.app"
 INSTALLED_BINARY="$INSTALLED_BUNDLE/Contents/MacOS/$APP_NAME"
 # 复用本机已有的固定本地开发身份；不自动替换证书，也不修改系统信任。
 SIGN_IDENTITY="${QUNDAO_SIGNING_IDENTITY:-D01BDF064D9EDF0FBA392837F0A22632515F7F4E}"
+APP_VERSION="${QUNDAO_VERSION:-0.6.0}"
+APP_BUILD="${QUNDAO_BUILD_NUMBER:-9}"
 # 安装包默认用 Release（开启编译优化，SwiftUI 渲染明显更快）；--debug 才用 Debug 以便 lldb 调试。
 CONFIG="release"
 if [[ "$MODE" == "--debug" ]]; then CONFIG="debug"; fi
@@ -30,7 +32,7 @@ if [[ ! -f "$ROOT_DIR/Resources/AppIcon.icns" || ! -f "$ROOT_DIR/Resources/AppIc
   swift "$ROOT_DIR/script/make_icon.swift" "$ROOT_DIR/Resources"
 fi
 if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/"; fi
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
+cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -39,8 +41,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>群岛</string>
 <key>CFBundleDisplayName</key><string>群岛</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.5.0</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
+<key>CFBundleVersion</key><string>${APP_BUILD}</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>

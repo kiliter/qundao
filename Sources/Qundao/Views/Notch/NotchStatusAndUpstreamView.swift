@@ -24,13 +24,15 @@ struct NotchStatusStripHost: View {
 struct NotchCutInHost: View {
   let definite: Bool
   let hasNewMail: Bool
+  var hasPulseAlert = false
   @Environment(AppStore.self) private var store
 
   var body: some View {
     P5CutIn(
       active: store.activity.phase == .attention,
       definite: definite,
-      hasNewMail: hasNewMail
+      hasNewMail: hasNewMail,
+      hasPulseAlert: hasPulseAlert
     )
   }
 }
@@ -108,15 +110,23 @@ private struct P5CutIn: View {
   let active: Bool
   let definite: Bool
   var hasNewMail = false
+  var hasPulseAlert = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var position: CGFloat = -1.3
   @State private var visible = false
   @State private var playTask: Task<Void, Never>?
 
+  private var bannerTitle: String {
+    if definite { return "有人找你！" }
+    if hasPulseAlert { return "机能异常告警！" }
+    if hasNewMail { return "新邮件待办！" }
+    return "新的关注！"
+  }
+
   var body: some View {
     GeometryReader { proxy in
       if visible {
-        Text(definite ? "有人找你！" : (hasNewMail ? "新邮件待办！" : "新的关注！"))
+        Text(bannerTitle)
           .font(P5.heavy(26)).kerning(4).foregroundStyle(.white)
           .shadow(color: .black, radius: 0, x: 3, y: 3)
           .frame(width: proxy.size.width * 1.3, height: 60)

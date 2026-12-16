@@ -196,6 +196,50 @@ public struct Preferences: Codable, Equatable, Sendable {
   // nil 为自动选择；屏幕断开时保留 UUID 与名称，接回后恢复。旧状态保持自动选择。
   public var notchDisplayID: String?
   public var notchDisplayName: String?
+  // nil 表示不监控网速；只采样所选网卡，避免读取其他网卡出错。旧状态缺省为 nil。
+  public var pulseNetworkInterface: String?
+  // 后台定时机能巡检与异常关注阈值配置（可选字段保证旧版状态无缝解码）。
+  public var pulseMonitorEnabled: Bool?
+  public var pulseMonitorIntervalSeconds: Int?
+  public var pulseCPUAlertEnabled: Bool?
+  public var pulseCPUThresholdPercent: Double?
+  public var pulseMemoryAlertEnabled: Bool?
+  public var pulseMemoryThresholdPercent: Double?
+  public var pulseUploadAlertEnabled: Bool?
+  public var pulseUploadThresholdMBps: Double?
+
+  public var isPulseMonitorEnabled: Bool { pulseMonitorEnabled ?? true }
+  public var effectivePulseMonitorIntervalSeconds: Int {
+    PulseAlertConfiguration.clampIntervalSeconds(pulseMonitorIntervalSeconds ?? PulseAlertConfiguration.defaultIntervalSeconds)
+  }
+  public var isPulseCPUAlertEnabled: Bool { pulseCPUAlertEnabled ?? true }
+  public var effectivePulseCPUThresholdPercent: Double {
+    PulseAlertConfiguration.clampCPUThresholdPercent(pulseCPUThresholdPercent ?? PulseAlertConfiguration.defaultCPUThresholdPercent)
+  }
+  public var isPulseMemoryAlertEnabled: Bool { pulseMemoryAlertEnabled ?? true }
+  public var effectivePulseMemoryThresholdPercent: Double {
+    PulseAlertConfiguration.clampMemoryThresholdPercent(pulseMemoryThresholdPercent ?? PulseAlertConfiguration.defaultMemoryThresholdPercent)
+  }
+  public var isPulseUploadAlertEnabled: Bool { pulseUploadAlertEnabled ?? true }
+  public var effectivePulseUploadThresholdMBps: Double {
+    PulseAlertConfiguration.clampUploadThresholdMBps(pulseUploadThresholdMBps ?? PulseAlertConfiguration.defaultUploadThresholdMBps)
+  }
+  public var effectivePulseUploadThresholdBps: Double {
+    effectivePulseUploadThresholdMBps * 1_048_576.0
+  }
+  public var pulseAlertConfiguration: PulseAlertConfiguration {
+    PulseAlertConfiguration(
+      enabled: isPulseMonitorEnabled,
+      intervalSeconds: effectivePulseMonitorIntervalSeconds,
+      networkInterface: pulseNetworkInterface,
+      cpuEnabled: isPulseCPUAlertEnabled,
+      cpuThresholdPercent: effectivePulseCPUThresholdPercent,
+      memoryEnabled: isPulseMemoryAlertEnabled,
+      memoryThresholdPercent: effectivePulseMemoryThresholdPercent,
+      uploadEnabled: isPulseUploadAlertEnabled,
+      uploadThresholdMBps: effectivePulseUploadThresholdMBps
+    )
+  }
   public var summaryConcurrency: Int?
   public var realtimeCapacity: Int?
   public var realtimeFlushSeconds: Double?

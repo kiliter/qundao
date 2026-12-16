@@ -29,6 +29,7 @@ private final class AttentionBrowserMemoCache {
 struct AttentionBrowser: View {
   static let pinnedTodosThreadID = "__qundao_special_todos__"
   static let pinnedMailThreadID = "__qundao_mail_focus__"
+  static let pinnedPulseThreadID = AppStore.pinnedPulseFocusThreadID
 
   @Environment(AppStore.self) var store
   var compact = false
@@ -142,6 +143,37 @@ struct AttentionBrowser: View {
       )
     )
 
+    let notchPulseAlerts = store.pulseAlertStore.notchAlerts
+    let archivedPulseAlerts = store.pulseAlertStore.archivedDeferredAlerts
+    let pulsePreview: String
+    if let firstAlert = notchPulseAlerts.first {
+      pulsePreview = firstAlert.title
+    } else if !store.preferences.isPulseMonitorEnabled {
+      pulsePreview = "后台定时机能检查已暂停（点击可手动检测或开启）"
+    } else {
+      pulsePreview = store.pulseAlertStore.lastCheckSummary
+    }
+    let pulseTimeOverride: String? = {
+      guard notchPulseAlerts.isEmpty else { return nil }
+      if !store.preferences.isPulseMonitorEnabled { return "已暂停" }
+      if !archivedPulseAlerts.isEmpty { return "暂存 \(archivedPulseAlerts.count)" }
+      return "每 \(store.preferences.effectivePulseMonitorIntervalSeconds)s"
+    }()
+    allRows.append(
+      ConversationRow(
+        id: Self.pinnedPulseThreadID,
+        name: "系统机能 · 异常监控",
+        preview: pulsePreview,
+        date: notchPulseAlerts.first?.updatedAt ?? store.pulseAlertStore.lastCheckAt ?? Date(),
+        count: notchPulseAlerts.count,
+        related: !notchPulseAlerts.isEmpty,
+        unreadState: .attention(notchPulseAlerts.count),
+        countLabel: "项待决策",
+        avatarText: "⚡",
+        timeTextOverride: pulseTimeOverride
+      )
+    )
+
     let wechatRows: [ConversationRow] = wechatThreads.compactMap { thread in
       guard let latest = thread.entries.first else { return nil }
       return ConversationRow(
@@ -171,7 +203,7 @@ struct AttentionBrowser: View {
     VStack(spacing: 0) {
       P5PageHeader(
         title: "需要关注",
-        subtitle: "统一汇聚新邮件内容摘要、白名单微信群动向，以及所选多个提醒列表的今日必做与后续待处理事项。",
+        subtitle: "统一汇聚系统机能异常、新邮件内容摘要、白名单微信群动向，以及所选提醒列表的今日必做与后续待处理事项。",
         count: store.totalNotchFocusCount
       ) {
         VStack(alignment: .trailing, spacing: 9) {
@@ -210,7 +242,7 @@ struct AttentionBrowser: View {
             }
             .buttonStyle(P5ButtonStyle(kind: .primary, compact: !compact))
             .disabled(store.pendingFocusCount == 0)
-            .help("将当前账号所有微信待关注内容标记已阅；不改变微信未读，也不影响未确认邮件")
+            .help("将当前账号所有微信待关注内容标记已阅；不改变微信未读，也不影响未确认邮件与机能异常")
           }
         }
       }
@@ -236,6 +268,8 @@ struct AttentionBrowser: View {
           pinnedTodosDetailView(watchedCals: watchedCals)
         } else if id == Self.pinnedMailThreadID {
           pinnedMailDetailView
+        } else if id == Self.pinnedPulseThreadID {
+          PulseAlertFocusDetailView(compact: compact)
         } else {
           wechatThreadDetailView(id: id, thread: wechatThreadByID[id], digestGroups: digestGroups)
         }
@@ -747,6 +781,22 @@ struct AttentionBrowser: View {
       Button("立即探活 Apple Mail") {
         Task { await store.probeMail() }
       }
+    } else if row.id == Self.pinnedPulseThreadID {
+      Button("查看系统机能异常关注流") {
+        store.attentionGroupID = Self.pinnedPulseThreadID
+      }
+      Button("立即执行一次机能检查") {
+        Task { await store.pulseAlertStore.checkOnce(manual: true) }
+      }
+      if !store.pulseAlertStore.notchAlerts.isEmpty {
+        Button("全部待决策异常设为已忽略") {
+          store.pulseAlertStore.ignoreAllNotchAlerts()
+        }
+      }
+      Divider()
+      Button("配置巡检周期与异常阈值 ▶") {
+        store.page = .appearance
+      }
     } else if let thread = wechatThreadByID[row.id],
               let latest = thread.entries.first
     {
@@ -852,6 +902,7 @@ private struct AttentionWatchedReminderRow: View {
     let hasURL = displayInfo?.hasURL ?? !item.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let isMailLink = displayInfo?.isMailLink ?? item.isMailLink
     let isWeChatLink = displayInfo?.isWeChatLink ?? item.isWeChatLink
+    let isPulseLink = displayInfo?.isPulseLink ?? item.isPulseLink
 
     HStack(alignment: .top, spacing: 11) {
       Button(action: onToggleComplete) {
@@ -951,6 +1002,20 @@ private struct AttentionWatchedReminderRow: View {
             }
             .buttonStyle(.plain)
             .help("在群岛主窗口定位对应微信群聊摘要或原文")
+          } else if isPulseLink {
+            Button {
+              onOpenURL(item.urlString)
+            } label: {
+              Text("⚡ 点击查看对应机能异常")
+                .font(.system(size: 10.5, weight: .heavy))
+                .foregroundStyle(P5.red)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2.5)
+                .background(P5WorkPalette.redSoft)
+                .overlay(Rectangle().stroke(P5.red.opacity(0.45), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("在群岛主窗口定位对应系统机能异常记录")
           } else if hasURL {
             Button {
               onOpenURL(item.urlString)
@@ -997,6 +1062,7 @@ private struct AttentionWatchedReminderRow: View {
         hasURL: hasURL,
         isMailLink: isMailLink,
         isWeChatLink: isWeChatLink,
+        isPulseLink: isPulseLink,
         writableCalendars: writableCalendars,
         inspectorActionTitle: "在「待办事项」中打开详情检查器",
         onToggleComplete: onToggleComplete,

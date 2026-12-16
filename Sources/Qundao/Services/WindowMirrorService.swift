@@ -607,6 +607,9 @@ private actor MirrorStreamWorker {
   // MARK: - 选窗弹窗入口（唯一由刘海或已有小窗「换源」触发）
 
   func openPicker(swapSessionID: UUID? = nil) {
+    if NotchQuickTodoComposerManager.shared.isOpen {
+      NotchQuickTodoComposerManager.shared.close()
+    }
     swapTargetSessionID = swapSessionID
     isPickerOpen = true
     if pickerController == nil {

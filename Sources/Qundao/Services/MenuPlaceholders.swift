@@ -8,13 +8,17 @@ struct NotchPlaceholderTarget: Equatable {
   let hasNotch: Bool
   let notchWidth: CGFloat
   let padding: CGFloat
+  /// 物理刘海右边缘（`NSScreen.auxiliaryTopRightArea.minX`）；无物理刘海屏幕为 `nil`。
+  let physicalNotchRightX: CGFloat?
 
-  init(displayID: UInt32?, screenFrame: CGRect, hasNotch: Bool, notchWidth: CGFloat, padding: CGFloat = 6) {
+  init(displayID: UInt32?, screenFrame: CGRect, hasNotch: Bool, notchWidth: CGFloat,
+       padding: CGFloat = 6, physicalNotchRightX: CGFloat? = nil) {
     self.displayID = displayID
     self.screenFrame = screenFrame
     self.hasNotch = hasNotch
     self.notchWidth = notchWidth
     self.padding = padding
+    self.physicalNotchRightX = physicalNotchRightX
   }
 }
 
@@ -25,6 +29,18 @@ struct StatusItemScreenSnapshot: Equatable {
   let windowScreenFrame: CGRect
   let windowScreenHasNotch: Bool
   let isVisible: Bool
+  /// 系统在 `NSStatusItem.length` 之外附加的 `NSStatusBarWindow` 外框宽度（例如 macOS 26 为 16pt）。
+  let chromePadding: CGFloat
+
+  init(itemFrame: CGRect, windowDisplayID: UInt32?, windowScreenFrame: CGRect,
+       windowScreenHasNotch: Bool, isVisible: Bool, chromePadding: CGFloat = 0) {
+    self.itemFrame = itemFrame
+    self.windowDisplayID = windowDisplayID
+    self.windowScreenFrame = windowScreenFrame
+    self.windowScreenHasNotch = windowScreenHasNotch
+    self.isVisible = isVisible
+    self.chromePadding = max(0, chromePadding)
+  }
 }
 
 /// 自动贴合刘海占位的当前几何状态，用于在设置页向用户反馈。
@@ -40,8 +56,10 @@ enum PlaceholderAlignmentState: Equatable {
 /// 菜单栏占位宽度的纯几何计算器（无 AppKit 副作用，便于完整单元测试）。
 enum NotchPlaceholderGeometry {
   static let minWidth: CGFloat = 24
-  static let arrangingWidth: CGFloat = 36
+  static let arrangingWidth: CGFloat = 58
   static let hysteresis: CGFloat = 2
+  /// 物理刘海右边缘内缩安全余量，避免 `NSStatusItem` 左边缘触碰物理刘海而被 macOS 直接隐藏。
+  static let physicalNotchSafeMargin: CGFloat = 8
 
   struct Resolution: Equatable {
     let width: CGFloat
@@ -49,9 +67,25 @@ enum NotchPlaceholderGeometry {
     let keepPrevious: Bool
   }
 
+  /// 物理刘海屏右侧状态栏可用区的硬左边界；无物理刘海屏返回 `nil`。
+  static func physicalNotchLeftBound(for target: NotchPlaceholderTarget) -> CGFloat? {
+    guard target.hasNotch else { return nil }
+    let rightX = target.physicalNotchRightX ?? (target.screenFrame.midX + 95)
+    return rightX + physicalNotchSafeMargin
+  }
+
+  /// 无实时快照或跨屏保底时使用的初始宽度。
+  /// 物理刘海屏先以 `minWidth` 轻量采样真实右边缘坐标，随后在首轮测量中一步到位撑开，避免启动瞬间撞上物理刘海导致坐标失真。
+  static func fallbackWidth(for target: NotchPlaceholderTarget) -> CGFloat {
+    if target.hasNotch {
+      return minWidth
+    }
+    return max(minWidth, ceil(target.notchWidth))
+  }
+
   static func resolve(target: NotchPlaceholderTarget, snapshot: StatusItemScreenSnapshot?,
                       previousWidth: CGFloat? = nil) -> Resolution {
-    let fallback = max(minWidth, ceil(target.notchWidth))
+    let fallback = fallbackWidth(for: target)
     guard let snapshot, snapshot.windowScreenFrame.width > 0 else {
       return Resolution(width: previousWidth ?? fallback, state: .idle, keepPrevious: false)
     }
@@ -72,17 +106,32 @@ enum NotchPlaceholderGeometry {
 
     let avoidMinX = target.screenFrame.midX - target.notchWidth / 2 - target.padding
     let avoidMaxX = target.screenFrame.midX + target.notchWidth / 2 + target.padding
+    let chromeExtra = ceil(snapshot.chromePadding)
+
+    // 物理刘海屏（MacBook 内置屏）：所有 NSStatusItem 仅能在物理刘海右侧（auxiliaryTopRightArea）排布，
+    // 单个状态项一旦向左越过物理刘海右边缘会被 macOS 立即隐藏，因此窗口左边界只能贴合到物理刘海右边缘外侧，
+    // 占满群岛右翼下方的右侧菜单栏区域，并扣除 NSStatusBarWindow 的系统外框附加边距 chromeExtra。
+    if let rightBarMinX = physicalNotchLeftBound(for: target) {
+      if effectiveRightEdge <= rightBarMinX {
+        return Resolution(width: minWidth, state: .rightOverlap, keepPrevious: false)
+      }
+      let neededWindowWidth = floor(effectiveRightEdge - rightBarMinX)
+      let neededLength = neededWindowWidth - chromeExtra
+      let width = max(minWidth, neededLength)
+      let state: PlaceholderAlignmentState = effectiveRightEdge < avoidMaxX ? .rightOverlap : .aligned
+      return Resolution(width: width, state: state, keepPrevious: false)
+    }
 
     if effectiveRightEdge <= avoidMinX {
       return Resolution(width: minWidth, state: .passedLeft, keepPrevious: false)
     }
 
     let leftMenuReserve = min(260, target.screenFrame.width * 0.25)
-    let spaceToLeftReserve = max(minWidth, effectiveRightEdge - (target.screenFrame.minX + leftMenuReserve))
-    let maxSafeWidth = min(max(target.notchWidth + target.padding * 2, target.screenFrame.width * 0.48),
+    let spaceToLeftReserve = max(minWidth, effectiveRightEdge - (target.screenFrame.minX + leftMenuReserve) - chromeExtra)
+    let maxSafeWidth = min(max(target.notchWidth + target.padding * 2 - chromeExtra, target.screenFrame.width * 0.48),
                            spaceToLeftReserve)
 
-    let needed = ceil(effectiveRightEdge - avoidMinX)
+    let needed = ceil(effectiveRightEdge - avoidMinX) - chromeExtra
     if needed > maxSafeWidth {
       return Resolution(width: max(minWidth, floor(maxSafeWidth)), state: .clampedToMax, keepPrevious: false)
     }
@@ -130,6 +179,7 @@ enum NotchPlaceholderGeometry {
   private var workspaceObserver: NSObjectProtocol?
   private var lastResolvedWidths: [String: CGFloat] = [:]
   private var visibilityBackoffByApp: [String: [String: CGFloat]] = [:]
+  private var visibilityRetryCount = 0
   private var currentFrontAppKey: String
 
   nonisolated private static func resolveFrontAppKey(bundleID: String?, localizedName: String?) -> String {
@@ -167,6 +217,7 @@ enum NotchPlaceholderGeometry {
         guard let self else { return }
         // 按前台 App 独立记忆菜单栏安全上限：切换到菜单较短的 App 可恢复全宽，切回多菜单 App 直接命中已收敛上限不闪烁。
         self.currentFrontAppKey = appKey
+        self.visibilityRetryCount = 0
         self.scheduleResize(delayMs: 120)
       }
     }
@@ -197,7 +248,8 @@ enum NotchPlaceholderGeometry {
     compactWidth = width
     if let existing = target {
       target = NotchPlaceholderTarget(displayID: existing.displayID, screenFrame: existing.screenFrame,
-                                      hasNotch: existing.hasNotch, notchWidth: width, padding: existing.padding)
+                                      hasNotch: existing.hasNotch, notchWidth: width, padding: existing.padding,
+                                      physicalNotchRightX: existing.physicalNotchRightX)
     }
     if customWidth == nil { scheduleResize(delayMs: 16) }
   }
@@ -206,11 +258,15 @@ enum NotchPlaceholderGeometry {
   func updateTarget(_ newTarget: NotchPlaceholderTarget?) {
     let changed = newTarget != target
     target = newTarget
-    if let newTarget, compactWidth != newTarget.notchWidth {
-      compactWidth = newTarget.notchWidth
+    if let newTarget {
+      let fallback = NotchPlaceholderGeometry.fallbackWidth(for: newTarget)
+      if compactWidth != fallback {
+        compactWidth = fallback
+      }
     }
     guard changed else { return }
     visibilityBackoffByApp.removeAll()
+    visibilityRetryCount = 0
     if customWidth == nil { scheduleResize(delayMs: 40) }
   }
 
@@ -223,6 +279,7 @@ enum NotchPlaceholderGeometry {
       applyLengthsImmediately()
     } else {
       visibilityBackoffByApp.removeAll()
+      visibilityRetryCount = 0
       scheduleResize(delayMs: 60)
     }
   }
@@ -236,6 +293,7 @@ enum NotchPlaceholderGeometry {
       alignmentState = .idle
     }
     visibilityBackoffByApp.removeAll()
+    visibilityRetryCount = 0
     scheduleResize(delayMs: 16)
     if !editingWidth { saveWidth() }
   }
@@ -284,8 +342,9 @@ enum NotchPlaceholderGeometry {
     // 手动固定宽度模式：所有宽占位图标统一设为 customWidth。
     if let customWidth {
       for id in wideIDs {
-        if let item = items[id], item.length != customWidth {
-          item.length = customWidth
+        if let item = items[id] {
+          if !item.isVisible { item.isVisible = true }
+          if item.length != customWidth { item.length = customWidth }
         }
       }
       return
@@ -295,18 +354,34 @@ enum NotchPlaceholderGeometry {
     if isArranging {
       let arrangingWidth = NotchPlaceholderGeometry.arrangingWidth
       for id in wideIDs {
-        if let item = items[id], item.length != arrangingWidth {
-          item.length = arrangingWidth
+        if let item = items[id] {
+          if !item.isVisible { item.isVisible = true }
+          if item.length != arrangingWidth { item.length = arrangingWidth }
         }
       }
       return
     }
 
-    // 自动适应模式：根据每个占位图标在屏幕上的实时右边缘反推贴合刘海左边缘所需宽度。
+    // 原生物理刘海屏（MacBook 内置屏）：刘海已停靠在物理刘海左侧、展开态自动下移，右侧状态栏零遮挡；
+    // 自动隐藏宽占位图标（占 0pt 且保留排序位置），切回外置无刘海显示器时自动恢复生效。
+    if let target, target.hasNotch {
+      for id in wideIDs {
+        if let item = items[id], item.isVisible {
+          item.isVisible = false
+        }
+      }
+      adaptiveWidth = nil
+      alignmentState = .idle
+      visibilityRetryCount = 0
+      return
+    }
+
+    // 自动适应模式（外置无刘海屏）：根据每个占位图标在屏幕上的实时右边缘反推贴合刘海左边缘所需宽度。
     guard let target else {
       for id in wideIDs {
-        if let item = items[id], item.length != compactWidth {
-          item.length = compactWidth
+        if let item = items[id] {
+          if !item.isVisible { item.isVisible = true }
+          if item.length != compactWidth { item.length = compactWidth }
         }
       }
       adaptiveWidth = nil
@@ -314,31 +389,56 @@ enum NotchPlaceholderGeometry {
       return
     }
 
+    for id in wideIDs {
+      if let item = items[id], !item.isVisible {
+        item.isVisible = true
+      }
+    }
+
     var primaryWidth: CGFloat?
     var primaryState: PlaceholderAlignmentState = .idle
+    var needsVisibilityRetry = false
 
     for id in ids where wideIDs.contains(id) {
       guard let item = items[id] else { continue }
       ensureWindowObserver(for: id, item: item)
       let snapshot = captureSnapshot(for: item)
+      let resolution = NotchPlaceholderGeometry.resolve(
+        target: target, snapshot: snapshot, previousWidth: lastResolvedWidths[id])
 
-      // 保护：如果检测到窗口被系统菜单栏隐藏（宽度过长撞到左侧 App 菜单），步进收缩避免消失，并按当前前台 App 记忆上限。
+      // 保护：如果检测到窗口被系统菜单栏隐藏（移出屏幕外 y < 0，或在物理刘海屏越界贴死物理刘海），
+      // 物理刘海屏先缩回 minWidth 重新采样真实右边缘（撞墙时 maxX 会向右虚增），无刘海屏按 0.8 步进退避。
       if let snapshot, !snapshot.isVisible, item.length > NotchPlaceholderGeometry.minWidth {
-        let shrunk = max(NotchPlaceholderGeometry.minWidth, floor(item.length * 0.8))
-        visibilityBackoffByApp[currentFrontAppKey, default: [:]][id] = shrunk
+        let stepped = max(NotchPlaceholderGeometry.minWidth, floor(item.length * 0.8))
+        let shrinkingToGeometry = !target.hasNotch && resolution.width < item.length - NotchPlaceholderGeometry.hysteresis
+        let shrunk: CGFloat
+        if target.hasNotch {
+          visibilityBackoffByApp[currentFrontAppKey, default: [:]][id] = stepped
+          shrunk = NotchPlaceholderGeometry.minWidth
+          needsVisibilityRetry = true
+        } else if shrinkingToGeometry {
+          shrunk = max(NotchPlaceholderGeometry.minWidth, min(resolution.width, stepped))
+          if shrunk > NotchPlaceholderGeometry.minWidth {
+            needsVisibilityRetry = true
+          }
+        } else {
+          shrunk = stepped
+          visibilityBackoffByApp[currentFrontAppKey, default: [:]][id] = shrunk
+          if shrunk > NotchPlaceholderGeometry.minWidth {
+            needsVisibilityRetry = true
+          }
+        }
         if NotchPlaceholderGeometry.shouldApply(current: item.length, target: shrunk) {
           item.length = shrunk
         }
         lastResolvedWidths[id] = shrunk
         if primaryWidth == nil {
           primaryWidth = shrunk
-          primaryState = .clampedToMax
+          primaryState = shrinkingToGeometry ? resolution.state : .clampedToMax
         }
         continue
       }
 
-      let resolution = NotchPlaceholderGeometry.resolve(
-        target: target, snapshot: snapshot, previousWidth: lastResolvedWidths[id])
       var resolvedWidth = resolution.width
       var resolvedState = resolution.state
       if let cap = visibilityBackoffByApp[currentFrontAppKey]?[id], resolvedWidth > cap {
@@ -362,6 +462,15 @@ enum NotchPlaceholderGeometry {
 
     adaptiveWidth = primaryWidth
     alignmentState = primaryState
+
+    if needsVisibilityRetry {
+      if visibilityRetryCount < 10 {
+        visibilityRetryCount += 1
+        scheduleResize(delayMs: 100)
+      }
+    } else {
+      visibilityRetryCount = 0
+    }
   }
 
   private func captureSnapshot(for item: NSStatusItem) -> StatusItemScreenSnapshot? {
@@ -369,14 +478,31 @@ enum NotchPlaceholderGeometry {
       return nil
     }
     let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
-    let visible = window.isVisible && window.frame.width > 0
-      && window.occlusionState.contains(.visible)
+    let hasNotch = screen.safeAreaInsets.top > 0
+    let currentLength = max(0, item.length)
+    let chromePadding = currentLength > 0 ? max(0, window.frame.width - currentLength) : 0
+
+    // 注意：在 macOS 26+ 上 NSStatusBarWindow.occlusionState 恒为 0x2000（不含 .visible 位），
+    // 不能用 occlusionState.contains(.visible) 判定，否则会误判为永久隐藏并连续退避至 24pt。
+    // 系统真正隐藏装不下的状态栏项时，会将 window.frame 移至屏幕外（如 y = -33），
+    // 或在物理刘海屏超宽时将左边缘钉死在物理刘海硬边界（导致 frame.maxX 向右虚增）。
+    let menuBandMinY = screen.frame.maxY - max(68, screen.safeAreaInsets.top + 36)
+    let inMenuBarBand = window.frame.width > 0
+      && window.frame.maxY > menuBandMinY
+      && screen.frame.intersects(window.frame)
+    let pinchedAtNotch: Bool = {
+      guard hasNotch, currentLength > NotchPlaceholderGeometry.minWidth else { return false }
+      let notchRightX = screen.auxiliaryTopRightArea?.minX ?? (screen.frame.midX + 95)
+      return window.frame.minX < notchRightX + 4.0
+    }()
+    let visible = window.isVisible && inMenuBarBand && !pinchedAtNotch
     return StatusItemScreenSnapshot(
       itemFrame: window.frame,
       windowDisplayID: displayID,
       windowScreenFrame: screen.frame,
-      windowScreenHasNotch: screen.safeAreaInsets.top > 0,
-      isVisible: visible)
+      windowScreenHasNotch: hasNotch,
+      isVisible: visible,
+      chromePadding: chromePadding)
   }
 
   private func updatePlaceholderAppearance() {
@@ -386,10 +512,26 @@ enum NotchPlaceholderGeometry {
   }
 
   private func applyAppearance(to item: NSStatusItem, isWide: Bool) {
-    // 宽占位图标平时隐形（透明可点），避免露在刘海右侧空白菜单栏；摆放模式或旧版小图标复用静态缓存半圆模板图标。
-    let shouldShowGlyph = isArranging || !isWide
-    item.button?.image = shouldShowGlyph ? Self.placeholderGlyphImage : nil
-    item.button?.toolTip = isWide ? "群岛刘海占位（点击可移除）" : "群岛占位图标"
+    // 宽占位图标平时隐形（透明可点），避免露在刘海右侧空白菜单栏；
+    // 摆放模式显形「◐ 占位」便于在众多图标中快速定位并按住 ⌘ 拖到刘海右侧，旧版小图标保留半圆模板图标。
+    guard let button = item.button else { return }
+    if isWide {
+      if isArranging {
+        button.image = Self.placeholderGlyphImage
+        button.title = "占位"
+        button.imagePosition = .imageLeading
+      } else {
+        button.image = nil
+        button.title = ""
+        button.imagePosition = .imageOnly
+      }
+      button.toolTip = "群岛刘海占位（按住 ⌘ 拖到刘海右侧边缘；点击可移除）"
+    } else {
+      button.image = Self.placeholderGlyphImage
+      button.title = ""
+      button.imagePosition = .imageOnly
+      button.toolTip = "群岛占位图标"
+    }
   }
 
   private func ensureWindowObserver(for id: String, item: NSStatusItem) {
@@ -432,6 +574,9 @@ enum NotchPlaceholderGeometry {
     item.menu = menu
     items[id] = item
     if isWide {
+      if target?.hasNotch == true, customWidth == nil, !isArranging {
+        item.isVisible = false
+      }
       ensureWindowObserver(for: id, item: item)
     }
   }

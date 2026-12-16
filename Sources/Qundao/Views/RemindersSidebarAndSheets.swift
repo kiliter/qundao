@@ -360,7 +360,7 @@ private struct P5SidebarCalendarRow: View {
       if calendar.allowsModifications {
         Button(action: onSetDefaultWriteTarget) {
           HStack {
-            Text("设为邮件与微信默认写入列表")
+            Text("设为默认待办写入列表")
             if isDefaultWriteTarget {
               Image(systemName: "checkmark")
             }

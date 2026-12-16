@@ -53,8 +53,10 @@ extension AppStore {
   }
 
   var pendingFocusCount: Int { pendingAttention.entries.count }
-  /// 刘海与主导航「需要关注」汇总待阅数：微信待关注记录 + 刘海待决策新邮件；不影响「一键已阅」仅作用于微信条目的本地语义。
-  var totalNotchFocusCount: Int { pendingFocusCount + mailStore.notchMails.count }
+  /// 刘海与主导航「需要关注」汇总待阅数：微信待关注记录 + 刘海待决策新邮件 + 刘海待决策机能异常；不影响「一键已阅」仅作用于微信条目的本地语义。
+  var totalNotchFocusCount: Int {
+    pendingFocusCount + mailStore.notchMails.count + pulseAlertStore.notchAlerts.count
+  }
 
   func captureFocusSelection(_ entries: [AttentionEntry]) -> ReadingSelection {
     ReadingSelection(entries: entries, attentions: allAttentions, account: preferences.accountID)
@@ -258,11 +260,27 @@ extension AppStore {
   /// 处理外部或内部打开的 `qundao://` URL。
   @discardableResult
   func handleOpenURL(_ url: URL) -> Bool {
+    if let pulseAlertID = PulseDeepLinkBuilder.parse(url.absoluteString) {
+      openPulseDeepLink(alertID: pulseAlertID)
+      return true
+    }
     guard let parsed = WeChatDeepLinkBuilder.parse(url.absoluteString) else {
       return false
     }
     openWeChatDeepLink(accountID: parsed.accountID, groupID: parsed.groupID, recordID: parsed.recordID)
     return true
+  }
+
+  /// 在主窗口「需要关注 → 系统机能 · 异常监控」中定位对应机能异常记录。
+  func openPulseDeepLink(alertID: String) {
+    let trimmed = alertID.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      pulseAlertStore.selectedAlertID = trimmed
+    }
+    attentionGroupID = Self.pinnedPulseFocusThreadID
+    page = .attention
+    AppDelegate.shared?.showMain()
+    NotchController.shared?.collapse()
   }
 
   /// 按当前账号隔离规则在主窗口定位微信备忘关联的群聊/记录。

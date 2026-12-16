@@ -1209,6 +1209,7 @@ private struct P5ReminderRowView: View, Equatable {
     let hasURL = displayInfo?.hasURL ?? !item.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     let isMailLink = displayInfo?.isMailLink ?? item.isMailLink
     let isWeChatLink = displayInfo?.isWeChatLink ?? item.isWeChatLink
+    let isPulseLink = displayInfo?.isPulseLink ?? item.isPulseLink
     let calTitle = displayInfo?.calendarTitle
     let showChips = (item.isUrgent && !item.isCompleted)
       || dueBadge != nil
@@ -1306,7 +1307,9 @@ private struct P5ReminderRowView: View, Equatable {
                 Text(
                   isMailLink
                     ? "✉️ 打开对应邮件"
-                    : (isWeChatLink ? "💬 查看对应微信摘要" : "🔗 打开链接")
+                    : (isWeChatLink
+                      ? "💬 查看对应微信摘要"
+                      : (isPulseLink ? "⚡ 查看机能异常" : "🔗 打开链接"))
                 )
                 .font(.system(size: 10, weight: .heavy))
                 .foregroundStyle(.white)
@@ -1409,6 +1412,7 @@ private struct P5ReminderRowView: View, Equatable {
         hasURL: hasURL,
         isMailLink: isMailLink,
         isWeChatLink: isWeChatLink,
+        isPulseLink: isPulseLink,
         writableCalendars: writableCalendars,
         inspectorActionTitle: isInspectorOpenForItem ? "收起详情检查器" : "打开详情检查器",
         onToggleComplete: onToggleComplete,

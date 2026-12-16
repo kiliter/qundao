@@ -267,69 +267,94 @@ struct NotchBarContent: View {
     return "群岛，\(activity.accessibilityText)，\(count) 条待关注内容\(todoSuffix)。点击固定或收起"
   }
 
+  @ViewBuilder
+  private var leftStatusCluster: some View {
+    TimelineView(.animation(minimumInterval: 0.25, paused: !activity.needsClock || expanded || showFaultPrimary)) { context in
+      HStack(spacing: 6) {
+        P5Emblem(phase: activity.phase, animate: !expanded, fault: showFaultPrimary)
+        if showFaultPrimary {
+          Text(upstreamHealth.compactLabel ?? "上游断开")
+            .font(P5.heavy(11)).monospacedDigit().foregroundStyle(.black)
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .padding(.horizontal, 8).padding(.vertical, 2.5)
+            .background(P5.warn, in: P5Slant(slant: 0.12))
+            .overlay(P5Slant(slant: 0.12).stroke(Color.black.opacity(0.25), lineWidth: 1))
+            .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
+        } else if !expanded, let label = activity.compactLabel(now: activity.needsClock ? context.date : Date()) {
+          Text(label).font(P5.heavy(11)).monospacedDigit().foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
+            .padding(.horizontal, 7).padding(.vertical, 2.5)
+            .background(activity.phase == .retrying ? Color(white: 0.3) : P5.red, in: P5Slant(slant: 0.16))
+            .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
+          if showFaultOverlay {
+            NotchFaultDot()
+          }
+        } else if !expanded, mirrorCount > 0 {
+          HStack(spacing: 4) {
+            Circle().fill(.white).frame(width: 5, height: 5)
+            Text("投屏 \(mirrorCount)").font(P5.heavy(10)).monospacedDigit().foregroundStyle(.white).lineLimit(1)
+          }
+          .padding(.horizontal, 7).padding(.vertical, 2.5)
+          .background(P5.red, in: P5Slant(slant: 0.14))
+          .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var rightCountCluster: some View {
+    HStack(spacing: 5) {
+      if pinned { P5Spark().fill(P5.red).frame(width: 8, height: 8) }
+      Text(verbatim: count == 0 ? "—" : "\(count)")
+        .font(P5.numeral(13))
+        .lineLimit(1).minimumScaleFactor(0.5)
+        .contentTransition(.numericText(value: Double(count)))
+        .foregroundStyle(count == 0 ? Color(white: 0.4) : (activity.phase == .attention ? P5.red : .white))
+        .scaleEffect(activity.phase == .attention && !reduceMotion ? 1.35 : 1)
+      if let total = resolvedTodoTotal {
+        NotchCompactTodoChip(todayCount: todayTodoCount ?? 0, totalCount: total)
+      }
+      if showFaultOverlay {
+        P5AlertTriangle(size: 15)
+      }
+    }
+  }
+
   var body: some View {
     Button(action: toggle) {
-      HStack(spacing: 0) {
-        // 只有缓冲倒计时 / 重试倒数需要时钟；空闲或被断连主标替代时暂停。
-        TimelineView(.animation(minimumInterval: 0.25, paused: !activity.needsClock || expanded || showFaultPrimary)) { context in
-          HStack(spacing: 6) {
-            P5Emblem(phase: activity.phase, animate: !expanded, fault: showFaultPrimary)
-            if showFaultPrimary {
-              Text(upstreamHealth.compactLabel ?? "上游断开")
-                .font(P5.heavy(11)).monospacedDigit().foregroundStyle(.black)
-                .lineLimit(1).minimumScaleFactor(0.75)
-                .padding(.horizontal, 8).padding(.vertical, 2.5)
-                .background(P5.warn, in: P5Slant(slant: 0.12))
-                .overlay(P5Slant(slant: 0.12).stroke(Color.black.opacity(0.25), lineWidth: 1))
-                .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
-            } else if !expanded, let label = activity.compactLabel(now: activity.needsClock ? context.date : Date()) {
-              Text(label).font(P5.heavy(11)).monospacedDigit().foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
-                .padding(.horizontal, 7).padding(.vertical, 2.5)
-                .background(activity.phase == .retrying ? Color(white: 0.3) : P5.red, in: P5Slant(slant: 0.16))
-                .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
-              if showFaultOverlay {
-                NotchFaultDot()
-              }
-            } else if !expanded, mirrorCount > 0 {
-              HStack(spacing: 4) {
-                Circle().fill(.white).frame(width: 5, height: 5)
-                Text("投屏 \(mirrorCount)").font(P5.heavy(10)).monospacedDigit().foregroundStyle(.white).lineLimit(1)
-              }
-              .padding(.horizontal, 7).padding(.vertical, 2.5)
-              .background(P5.red, in: P5Slant(slant: 0.14))
-              .transition(.scale(scale: 0.2, anchor: .leading).combined(with: .opacity))
-            }
-          }
-        }
-        .padding(.horizontal, 8)
-        .frame(width: layout.wingWidth(expanded: expanded))
-        .clipped()
+      Group {
+        switch layout.style {
+        case .centered:
+          HStack(spacing: 0) {
+            // 只有缓冲倒计时 / 重试倒数需要时钟；空闲或被断连主标替代时暂停。
+            leftStatusCluster
+              .padding(.horizontal, 8)
+              .frame(width: layout.wingWidth(expanded: expanded))
+              .clipped()
 
-        Color.clear.frame(width: layout.centerWidth)
+            Color.clear.frame(width: layout.centerWidth)
 
-        HStack(spacing: 5) {
-          if pinned { P5Spark().fill(P5.red).frame(width: 8, height: 8) }
-          Text(verbatim: count == 0 ? "—" : "\(count)")
-            .font(P5.numeral(13))
-            .lineLimit(1).minimumScaleFactor(0.5)
-            .contentTransition(.numericText(value: Double(count)))
-            .foregroundStyle(count == 0 ? Color(white: 0.4) : (activity.phase == .attention ? P5.red : .white))
-            .scaleEffect(activity.phase == .attention && !reduceMotion ? 1.35 : 1)
-          if let total = resolvedTodoTotal {
-            NotchCompactTodoChip(todayCount: todayTodoCount ?? 0, totalCount: total)
+            rightCountCluster
+              .padding(.horizontal, 8)
+              .frame(width: layout.wingWidth(expanded: expanded))
+              .clipped()
           }
-          if showFaultOverlay {
-            P5AlertTriangle(size: 15)
+
+        case .leftOfPhysicalNotch:
+          HStack(spacing: 10) {
+            leftStatusCluster
+            Spacer(minLength: 0)
+            rightCountCluster
           }
+          .padding(.leading, 12)
+          .padding(.trailing, 8 + layout.trailingJoinOverlap)
         }
-        .padding(.horizontal, 8)
-        .frame(width: layout.wingWidth(expanded: expanded))
-        .clipped()
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay(alignment: .bottom) {
         if !expanded && upstreamHealth.hasIssue {
           NotchHazardBar()
+            .padding(.trailing, layout.trailingJoinOverlap)
         }
       }
       .contentShape(Rectangle())

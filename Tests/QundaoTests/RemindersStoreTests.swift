@@ -853,5 +853,28 @@ final class RemindersStoreTests: XCTestCase {
     XCTAssertGreaterThan(catalogChangeCallCount, beforeDeleteCallbacks)
     XCTAssertEqual(store.watchedTodayCount, 2)
     XCTAssertEqual(store.watchedIncompleteCount, 5)
+
+    // 刘海「＋ 待办」与快速新建栏：设置 preferredMailTargetCalendarID 后应优先使用该默认列表
+    store.selectSidebar(.smart(.today))
+    store.preferredMailTargetCalendarID = "cal-mail"
+    XCTAssertEqual(store.preferredNotchCreationCalendarID, "cal-mail")
+    XCTAssertEqual(store.quickCalendarId, "cal-mail")
+
+    let notchCreated = try await store.createReminderFromNotch(
+      title: "刘海直接新建待办",
+      notes: "补充一条会议纪要备注",
+      calendarID: nil,
+      dueDate: todayDay,
+      hasTime: true,
+      dueTimeHour: 18,
+      dueTimeMinute: 0,
+      priority: .high
+    )
+    XCTAssertEqual(notchCreated.calendarId, "cal-mail")
+    XCTAssertEqual(notchCreated.title, "刘海直接新建待办")
+    XCTAssertEqual(notchCreated.notes, "补充一条会议纪要备注")
+    XCTAssertEqual(notchCreated.priority, .high)
+    XCTAssertEqual(store.watchedTodayCount, 3)
+    XCTAssertEqual(store.watchedIncompleteCount, 6)
   }
 }

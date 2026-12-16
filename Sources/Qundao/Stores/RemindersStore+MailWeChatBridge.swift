@@ -155,6 +155,99 @@ extension RemindersStore {
     return cachedMailReminderByMessageID[normalizedMessageID]
   }
 
+  /// 按机能异常 `alertID` $O(1)$ 查找当前存活的关联提醒事项（用于撤销删除或外部恢复后的三态自动反向认领）。
+  func livePulseReminder(forAlertID alertID: String) -> ReminderItem? {
+    let trimmed = alertID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    _ = reconciliationRevision
+    return cachedPulseReminderByAlertID[trimmed]
+  }
+
+  /// 将后台机能异常关注记录写入系统「提醒事项」（默认截止在今天当天，并双写 `qundao://pulse?alert=...` 深度链接）。
+  func createReminderFromPulseAlert(
+    alertID: String,
+    title: String,
+    alertTitle: String,
+    summaryDetail: String,
+    triggerLines: [String],
+    offenderLines: [String],
+    detectedAt: Date,
+    priority: ReminderPriority = .high,
+    targetCalendarID: String? = nil,
+    duePreset: ReminderDuePreset? = nil,
+    explicitDueDate: Date? = nil,
+    explicitHasTime: Bool? = nil,
+    explicitHour: Int? = nil,
+    explicitMinute: Int? = nil
+  ) async throws -> ReminderItem {
+    let resolvedCalendarID = try await ensureMailTargetCalendar(explicit: targetCalendarID)
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackAlertTitle = alertTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    let finalTitle = trimmedTitle.isEmpty
+      ? (fallbackAlertTitle.isEmpty ? "【机能异常】排查系统资源异常" : "【机能异常】\(fallbackAlertTitle)")
+      : trimmedTitle
+
+    let deepLink = PulseDeepLinkBuilder.buildURLString(alertID: alertID)
+    let timeText = detectedAt.formatted(
+      .dateTime.year().month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)
+    )
+    var noteLines: [String] = [
+      "【机能异常摘要】\(summaryDetail.trimmingCharacters(in: .whitespacesAndNewlines))",
+      "检测时间：\(timeText)",
+    ]
+    if !triggerLines.isEmpty {
+      noteLines.append("触发指标：")
+      for line in triggerLines {
+        noteLines.append("- \(line)")
+      }
+    }
+    if !offenderLines.isEmpty {
+      noteLines.append("高占用进程：\(offenderLines.joined(separator: "、"))")
+    }
+    noteLines.append("定位记录：\(deepLink)")
+    let notes = noteLines.joined(separator: "\n")
+
+    let schedule = resolveBridgeSchedule(
+      dueDateISO: nil,
+      dueTimeHHMM: nil,
+      duePreset: duePreset,
+      explicitDueDate: explicitDueDate,
+      explicitHasTime: explicitHasTime,
+      explicitHour: explicitHour,
+      explicitMinute: explicitMinute
+    )
+
+    let earlyReminder: EarlyReminderOption = (priority == .high && schedule.hasTime) ? .m15 : (schedule.hasTime ? .m15 : .none)
+    let draft = ReminderDraft(
+      calendarId: resolvedCalendarID,
+      title: finalTitle,
+      notes: notes,
+      urlString: deepLink,
+      dueDate: schedule.dueDate,
+      hasTime: schedule.hasTime,
+      dueTimeHour: schedule.hour,
+      dueTimeMinute: schedule.minute,
+      isUrgent: false,
+      recurrence: .none,
+      earlyReminder: earlyReminder,
+      priority: priority
+    )
+
+    let created = try await withSelfWriteSuppression {
+      try await backend.createReminder(draft)
+    }
+
+    if let existingIdx = indexForReminder(id: created.id) {
+      applyReminderPatch(created, at: existingIdx)
+    } else {
+      reminders.insert(created, at: 0)
+    }
+    selectedReminderId = created.id
+    pushUndoAction(.deleteCreated(id: created.id))
+    showHud("已将机能异常加入提醒事项", tag: "EventKit", canUndo: true)
+    return created
+  }
+
   /// 判断某个提醒 `id` 或 `externalId` 是否已在当前会话被显式删除（支持在仅加载未完成事项时精准裁剪已删邮件关联）。
   func wasExplicitlyDeleted(_ key: String) -> Bool {
     explicitlyDeletedReminderKeys.contains(key)

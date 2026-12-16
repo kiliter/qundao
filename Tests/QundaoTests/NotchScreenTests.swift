@@ -76,4 +76,67 @@ final class NotchScreenTests: XCTestCase {
     XCTAssertLessThanOrEqual(layout.compactWidth, 576)
     XCTAssertEqual(metrics.barHeight, 32)
   }
+
+  func testPhysicalNotchCompactAnchorsLeftOfNotchAndExpandedDropsBelowMenuBar() {
+    // 14" MacBook Pro: 1512x982, 物理刘海 [663.5, 848.5], safeTop = 32, menuBar = 33
+    let metrics = NotchScreenMetrics(
+      frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+      visibleHeight: 900,
+      hasNotch: true,
+      notchWidth: 185,
+      barHeight: 32,
+      menuBarHeight: 33,
+      displayID: 1,
+      physicalNotchLeftX: 663.5,
+      physicalNotchRightX: 848.5
+    )
+
+    let compact = metrics.compactScreenFrame(width: 146)
+    // 右边缘紧贴物理刘海左壁并深入 10pt 融合倒角（663.5 + 10 = 673.5），完全不侵入右侧状态栏 [848.5, 1512]
+    XCTAssertEqual(compact.maxX, 663.5 + NotchScreenMetrics.physicalNotchJoinOverlap, accuracy: 0.001)
+    XCTAssertEqual(compact.minX, 673.5 - 146, accuracy: 0.001)
+    XCTAssertEqual(compact.maxY, 982)
+    XCTAssertEqual(compact.height, 32)
+    XCTAssertLessThan(compact.maxX, 848.5)
+
+    // 展开态自动下移至菜单栏下方（982 - (33 + 6) = 943），水平居中于屏幕中点 756
+    let expanded = metrics.expandedScreenFrame(size: CGSize(width: 440, height: 360))
+    XCTAssertEqual(expanded.midX, 756, accuracy: 0.001)
+    XCTAssertEqual(expanded.maxY, 982 - (33 + NotchScreenMetrics.expandedMenuBarGap), accuracy: 0.001)
+    XCTAssertEqual(expanded.height, 360)
+
+    // 外置无刘海屏仍保持顶部居中贴顶
+    let flatMetrics = NotchScreenMetrics(
+      frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080),
+      visibleHeight: 1000,
+      hasNotch: false,
+      notchWidth: 90,
+      barHeight: 32,
+      menuBarHeight: 24,
+      displayID: 2
+    )
+    let flatCompact = flatMetrics.compactScreenFrame(width: 240)
+    XCTAssertEqual(flatCompact.midX, flatMetrics.frame.midX, accuracy: 0.001)
+    XCTAssertEqual(flatCompact.maxY, flatMetrics.frame.maxY, accuracy: 0.001)
+    let flatExpanded = flatMetrics.expandedScreenFrame(size: CGSize(width: 440, height: 360))
+    XCTAssertEqual(flatExpanded.midX, flatMetrics.frame.midX, accuracy: 0.001)
+    XCTAssertEqual(flatExpanded.maxY, flatMetrics.frame.maxY, accuracy: 0.001)
+
+    // 系统菜单栏点击 « 展开隐藏图标（»）时：溢出状态项跳至物理刘海左侧菜单栏带内，收起态小刘海自动下移
+    XCTAssertFalse(metrics.isMenuBarOverflowWindowOnLeft(windowFrame: CGRect(x: 0, y: -33, width: 38, height: 33)))
+    XCTAssertFalse(metrics.isMenuBarOverflowWindowOnLeft(windowFrame: CGRect(x: 910, y: 949, width: 38, height: 33)))
+    XCTAssertTrue(metrics.isMenuBarOverflowWindowOnLeft(windowFrame: CGRect(x: 108, y: 949, width: 38, height: 33)))
+
+    let loweredCompact = metrics.compactScreenFrame(width: 135, verticalOffset: 37, detachedFromNotch: true)
+    XCTAssertEqual(loweredCompact.maxX, 663.5, accuracy: 0.001)
+    XCTAssertEqual(loweredCompact.maxY, 982 - 37, accuracy: 0.001)
+
+    // 物理刘海硬件区悬停框：仅物理刘海屏返回 [663.5, 848.5] x [950, 982]，外置无刘海屏为 nil
+    let hwNotch = try? XCTUnwrap(metrics.physicalNotchHardwareScreenFrame)
+    XCTAssertEqual(hwNotch?.minX ?? 0, 663.5, accuracy: 0.001)
+    XCTAssertEqual(hwNotch?.maxX ?? 0, 848.5, accuracy: 0.001)
+    XCTAssertEqual(hwNotch?.minY ?? 0, 950.0, accuracy: 0.001)
+    XCTAssertEqual(hwNotch?.height ?? 0, 32.0, accuracy: 0.001)
+    XCTAssertNil(flatMetrics.physicalNotchHardwareScreenFrame)
+  }
 }

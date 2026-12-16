@@ -4,53 +4,102 @@ import SwiftUI
 struct DecisionSettings: View {
   @Environment(AppStore.self) var store
 
+  private static let thresholdPresets: [Double] = [0.60, 0.70, 0.75, 0.85]
+
   var body: some View {
+    let usesJev = store.preferences.usesJev
+
     P5PaperCard {
-      P5SectionTitle("判断方式")
-      Picker(
-        "即时相关性判断",
-        selection: Binding(
-          get: { store.preferences.decisionMethod ?? "local" },
-          set: { value in store.update { $0.decisionMethod = value } }
-        )
-      ) {
-        Text("本地识别").tag("local")
-        Text("Jev 决策模型").tag("jev")
+      P5SectionTitle("即时相关性判断方式")
+
+      P5SettingsColumns(minimum: 280, spacing: 14) {
+        P5ModeChoiceCard(
+          symbol: "bolt.shield.fill",
+          title: "本地规则与语义识别",
+          subtitle: "通过称呼、关键词及本机中文语义模型即时筛选候选，再由摘要模型结合完整未读核对是否需要回应。",
+          statusBadge: ("零延迟 · 本地", P5.ink),
+          selected: !usesJev
+        ) {
+          store.update { $0.decisionMethod = "local" }
+        }
+
+        P5ModeChoiceCard(
+          symbol: "brain.head.profile",
+          title: "Jev 决策模型判断",
+          subtitle: "白名单新消息先经 Jev 评估相关性与回应概率，达标才触发摘要生成；明确 @我 / @所有人 仍本地秒级提示。",
+          statusBadge: store.jevKey.isEmpty
+            ? ("待配密钥", P5.warn)
+            : ("已配密钥", P5.okStrong),
+          selected: usesJev
+        ) {
+          store.update { $0.decisionMethod = "jev" }
+        }
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
 
-      Text(
-        store.preferences.usesJev
-          ? "白名单新消息经 Jev 判断相关性与是否需要回应，命中后才触发摘要模型生成摘要。明确 @我、@所有人 仍由本地立即提示。"
-          : "通过称呼、关键词及本地语义筛选触发即时摘要，摘要模型结合上下文补充判断是否需要回应。"
-      )
-      .font(.caption)
-      .foregroundStyle(.secondary)
+      if usesJev {
+        P5SettingsGroup {
+          VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+              Text("Jev 提醒触发阈值")
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundStyle(P5.ink)
 
-      if store.preferences.usesJev {
-        P5SteppedSliderRow(
-          title: "Jev 提醒阈值",
-          value: Binding(
-            get: { store.preferences.decisionThreshold },
-            set: { value in store.update { $0.jevThreshold = value } }
-          ),
-          range: 0.5...0.95,
-          step: 0.05,
-          valueWidth: 40,
-          formattedValue: { "\(Int(($0 * 100).rounded()))%" }
-        )
-        Text("较低阈值会保留更多候选。模型概率不代表一定有人找你；网络故障时回退本地筛选并保留重试。")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+              Text("\(Int((store.preferences.decisionThreshold * 100).rounded()))%")
+                .font(P5.numeral(16))
+                .foregroundStyle(P5.red)
 
-        if store.jevKey.isEmpty {
-          HStack {
-            Label("尚未配置决策服务密钥，当前使用本地识别", systemImage: "info.circle").font(.caption)
-            Spacer()
-            Button("配置 Jev") { store.page = .connection }.buttonStyle(.borderless)
+              Spacer()
+
+              HStack(spacing: 5) {
+                ForEach(Self.thresholdPresets, id: \.self) { preset in
+                  P5QuickPillButton(
+                    title: "\(Int((preset * 100).rounded()))%",
+                    selected: abs(store.preferences.decisionThreshold - preset) < 0.01
+                  ) {
+                    store.update { $0.jevThreshold = preset }
+                  }
+                }
+              }
+            }
+
+            P5SteppedSliderRow(
+              title: "精细调节",
+              value: Binding(
+                get: { store.preferences.decisionThreshold },
+                set: { value in store.update { $0.jevThreshold = value } }
+              ),
+              range: 0.5...0.95,
+              step: 0.05,
+              labelWidth: 56,
+              valueWidth: 44,
+              formattedValue: { "\(Int(($0 * 100).rounded()))%" }
+            )
+            .font(.system(size: 11.5, weight: .semibold))
+
+            Text("较低阈值会保留更多候选；模型概率不代表一定有人找你。网络异常时自动回退本地筛选并保留重试。")
+              .font(.system(size: 11))
+              .foregroundStyle(P5.secondary)
+
+            if store.jevKey.isEmpty {
+              HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                  .foregroundStyle(Color.orange)
+                Text("尚未配置决策服务密钥，当前暂由本地规则兜底。")
+                  .font(.system(size: 11.5, weight: .semibold))
+                  .foregroundStyle(Color.orange)
+                Spacer()
+                Button("前往配置 Jev 密钥 →") {
+                  store.page = .connection
+                }
+                .buttonStyle(P5ButtonStyle(compact: true))
+              }
+              .padding(9)
+              .background(Color.orange.opacity(0.08))
+              .overlay(Rectangle().stroke(Color.orange.opacity(0.35), lineWidth: 1))
+            }
           }
-          .foregroundStyle(.orange)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 11)
         }
       }
     }
@@ -58,10 +107,17 @@ struct DecisionSettings: View {
 }
 
 struct JevConnectionCard: View {
+  private struct ProtocolChoice: Identifiable, Equatable {
+    let api: JevAPI
+    var id: String { api.rawValue }
+    var title: String { api.title }
+  }
+
   @Environment(AppStore.self) var store
   @Environment(\.pageActive) private var pageActive
 
   private static let openRouterDocsURL = URL(string: "https://openrouter.ai/docs/guides/community/jev")
+  private static let protocolChoices = JevAPI.allCases.map { ProtocolChoice(api: $0) }
 
   @State private var key = ""
   @State private var baseURL = JevConfiguration.openRouter.baseURL
@@ -96,47 +152,80 @@ struct JevConnectionCard: View {
       HStack {
         P5SectionTitle("决策模型 · Jev")
         Spacer()
-        Menu("填入预设") {
-          Button("OpenRouter") {
+        Menu {
+          Button("OpenRouter 预设") {
             applyDraft(.openRouter)
             notice = "已填入 OpenRouter 预设，点击保存决策配置后生效。"
             noticeFailed = false
           }
-          Button("TypeSafe 官方") {
+          Button("TypeSafe 官方预设") {
             applyDraft(.typeSafe)
             notice = "已填入 TypeSafe 官方预设，点击保存决策配置后生效。"
             noticeFailed = false
           }
-        }.fixedSize()
+        } label: {
+          Label("填入预设", systemImage: "wand.and.stars")
+            .font(.system(size: 11, weight: .bold))
+        }
+        .fixedSize()
       }
-      Text("支持 OpenRouter、TypeSafe 及兼容代理。摘要内容仍由摘要模型生成。")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      LabeledContent("Base URL") {
-        TextField("https://openrouter.ai/api", text: $baseURL).textFieldStyle(P5TextFieldStyle())
-      }
-      Picker("接口协议", selection: $api) {
-        ForEach(JevAPI.allCases, id: \.self) { Text($0.title).tag($0) }
-      }
-      LabeledContent("模型") {
-        TextField("~typesafe/jev-latest", text: $model).textFieldStyle(P5TextFieldStyle())
-      }
-      SecureField("决策服务 API Key", text: $key).textFieldStyle(P5TextFieldStyle())
-      Text(
-        key.isEmpty
-          ? "尚未填写决策服务 API Key。"
-          : "已载入决策服务 API Key（\(key.count) 字符，保存在 ~/.config/qundao/config.toml）。"
-      )
-      .font(.caption)
-      .foregroundStyle(.secondary)
 
-      P5EndpointPreview(
-        endpoint: try? config.endpoint(),
-        invalidMessage: "请输入有效地址，并选择对应接口协议。"
-      )
+      Text("支持 OpenRouter、TypeSafe 及兼容代理，用于低延迟判断白名单新消息是否与你相关。摘要正文仍由上方摘要模型生成。")
+        .font(.system(size: 11.5))
+        .foregroundStyle(P5.secondary)
 
-      HStack {
+      P5SettingsColumns(minimum: 280, spacing: 14) {
+        P5LabeledTextField(
+          label: "Base URL",
+          placeholder: "https://openrouter.ai/api",
+          text: $baseURL,
+          monospaced: true,
+          leadingSymbol: "network"
+        )
+
+        P5LabeledTextField(
+          label: "模型名称",
+          placeholder: "~typesafe/jev-latest",
+          text: $model,
+          monospaced: true,
+          leadingSymbol: "sparkles"
+        )
+      }
+
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .firstTextBaseline) {
+          Text("接口协议")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(P5.ink)
+          Spacer()
+          P5EndpointPreview(
+            endpoint: try? config.endpoint(),
+            invalidMessage: "请输入有效地址，并选择对应接口协议。"
+          )
+        }
+
+        P5SegmentedOptionRow(
+          options: Self.protocolChoices,
+          selected: ProtocolChoice(api: api),
+          title: \.title,
+          onSelect: { api = $0.api }
+        )
+      }
+
+      VStack(alignment: .leading, spacing: 5) {
+        Text("决策服务 API Key")
+          .font(.system(size: 12, weight: .bold))
+          .foregroundStyle(P5.ink)
+        P5SecretField(
+          placeholder: "粘贴或输入决策服务 API Key",
+          text: $key,
+          storageHint: "已载入决策服务 API Key（保存在 ~/.config/qundao/config.toml）"
+        )
+      }
+
+      HStack(spacing: 10) {
         Button("保存决策配置") { saveConnection() }
+          .buttonStyle(P5ButtonStyle(kind: .secondary))
           .disabled(testing || store.loadingCredentials)
 
         Button("保存并测试连接") {
@@ -196,13 +285,15 @@ struct JevConnectionCard: View {
             notice = "已恢复当前保存的决策服务配置。"
             noticeFailed = false
           }
+          .buttonStyle(P5ButtonStyle(kind: .quiet, compact: true))
           .disabled(testing || store.loadingCredentials)
         }
 
         if testing { ProgressView().controlSize(.small) }
         Spacer()
         if let docsURL = Self.openRouterDocsURL {
-          Link("OpenRouter 文档", destination: docsURL).font(.caption)
+          Link("OpenRouter 文档 ↗", destination: docsURL)
+            .font(.system(size: 11.5, weight: .semibold))
         }
       }
 
@@ -216,8 +307,8 @@ struct JevConnectionCard: View {
       }
 
       Text("地址、协议、模型与密钥在保存后一起生效。白名单新消息及必要上下文会发送至已保存的决策服务；密钥保存在 ~/.config/qundao/config.toml。")
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .font(.system(size: 11))
+        .foregroundStyle(P5.secondary)
     }
     .onAppear {
       if !loaded {

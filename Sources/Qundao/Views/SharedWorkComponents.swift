@@ -287,6 +287,7 @@ struct WorkReminderQuickMenuContent: View {
   let hasURL: Bool
   let isMailLink: Bool
   let isWeChatLink: Bool
+  var isPulseLink: Bool = false
   let writableCalendars: [ReminderCalendarItem]
   var inspectorActionTitle: String = "在「待办事项」中打开详情检查器"
   let onToggleComplete: () -> Void
@@ -366,7 +367,9 @@ struct WorkReminderQuickMenuContent: View {
       Button(
         isMailLink
           ? "✉️ 在 Apple Mail 中打开原邮件"
-          : (isWeChatLink ? "💬 在主窗口定位对应微信摘要" : "🔗 打开关联链接"),
+          : (isWeChatLink
+            ? "💬 在主窗口定位对应微信摘要"
+            : (isPulseLink ? "⚡ 在主窗口查看对应机能异常" : "🔗 打开关联链接")),
         action: onOpenURL
       )
     }

@@ -346,6 +346,71 @@ final class NotchLayoutTests: XCTestCase {
   }
 
   @MainActor
+  func testLeftOfPhysicalNotchCompactStyleRemovesCenterGapAndKeepsJoinClear() async throws {
+    var idleActivity = IslandActivity()
+    idleActivity.phase = .idle
+
+    let compactLayout = NotchBarLayout(
+      centerWidth: 185,
+      screenWidth: 1512,
+      hasNotch: true,
+      preferredCompactWidth: nil,
+      preferredExpandedWidth: 440,
+      active: false,
+      count: 0,
+      hasIssue: false,
+      todoCount: 7,
+      todayTodoCount: 5,
+      style: .leftOfPhysicalNotch,
+      physicalNotchLeftX: 663.5,
+      trailingJoinOverlap: NotchScreenMetrics.physicalNotchJoinOverlap
+    )
+    // 去除中间 185pt 摄像头空白后，常态紧凑总宽应显著小于居中双翼模式（< 180pt）
+    XCTAssertEqual(compactLayout.centerWidth, 0)
+    XCTAssertLessThan(compactLayout.compactWidth, 180)
+
+    let activeLayout = NotchBarLayout(
+      centerWidth: 185,
+      screenWidth: 1512,
+      hasNotch: true,
+      preferredCompactWidth: nil,
+      preferredExpandedWidth: 440,
+      active: true,
+      count: 12,
+      hasIssue: false,
+      todoCount: 7,
+      todayTodoCount: 5,
+      style: .leftOfPhysicalNotch,
+      physicalNotchLeftX: 663.5,
+      trailingJoinOverlap: NotchScreenMetrics.physicalNotchJoinOverlap
+    )
+    XCTAssertGreaterThan(activeLayout.compactWidth, compactLayout.compactWidth)
+
+    let width = compactLayout.barWidth(expanded: false)
+    let view = NotchBarContent(
+      activity: idleActivity,
+      count: 0,
+      expanded: false,
+      pinned: false,
+      layout: compactLayout,
+      todoCount: 7,
+      todayTodoCount: 5
+    )
+    .transaction { $0.animation = nil; $0.disablesAnimations = true }
+    .frame(width: width, height: 32)
+    .background(Color.black)
+
+    let bitmap = try render(view, size: CGSize(width: width, height: 32))
+    let scale = Double(bitmap.pixelsWide) / width
+    let overlapStart = Int(ceil((width - NotchScreenMetrics.physicalNotchJoinOverlap) * scale))
+    // 右侧深入物理刘海内部的 10pt 融合重叠区不应绘制内容像素，避免被物理摄像头边框遮挡
+    XCTAssertEqual(ink(bitmap, from: overlapStart, to: bitmap.pixelsWide), 0, "物理刘海融合重叠区内不应有文字或徽章像素")
+    // 左侧四角星与右侧 [今 5 | 待 7] 徽章均完整渲染
+    XCTAssertGreaterThan(ink(bitmap, from: 0, to: Int(40 * scale)), 20, "左侧四角星未绘制")
+    XCTAssertGreaterThan(ink(bitmap, from: Int(40 * scale), to: overlapStart), 120, "计数与 [今 5 | 待 7] 徽章未完整绘制")
+  }
+
+  @MainActor
   private func makeLayout(active: Bool, count: Int, compact: Double?, hasIssue: Bool = false) -> NotchBarLayout {
     NotchBarLayout(centerWidth: 185, screenWidth: 1512, hasNotch: true,
                    preferredCompactWidth: compact, preferredExpandedWidth: 360,

@@ -252,7 +252,7 @@ struct P5ReminderInspectorView: View {
           Spacer(minLength: 0)
         }
 
-        TextField("message://%3C...%3E、qundao://wechat?... 或 https://...", text: $draftURL)
+        TextField("message://%3C...%3E、qundao://wechat?...、qundao://pulse?... 或 https://...", text: $draftURL)
           .textFieldStyle(.plain)
           .font(P5WorkPalette.mono(10.8, weight: .medium))
           .foregroundStyle(P5.ink)

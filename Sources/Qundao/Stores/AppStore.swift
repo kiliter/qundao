@@ -6,6 +6,7 @@ import UserNotifications
 
 @MainActor @Observable final class AppStore {
   static let shared = AppStore()
+  static let pinnedPulseFocusThreadID = "__qundao_pulse_focus__"
 
   /// 快照本身不参与观察：任何字段（检查点、缓冲、去重集合）变化都会触发整树刷新。
   /// 改为按界面实际使用的分片比较，只有对应分片真正变化才通知读取它的视图。
@@ -120,6 +121,7 @@ import UserNotifications
   @ObservationIgnored let urlSession: URLSession
   let remindersStore: RemindersStore
   let mailStore: MailStore
+  let pulseAlertStore: PulseAlertStore
   @ObservationIgnored let semantic = SemanticFilter()
 
   @ObservationIgnored var alphaRESTFailure: (shortStatus: String, reason: String)?
@@ -188,6 +190,7 @@ import UserNotifications
       preferencesRevision &+= 1
       digestCache = nil
       configNeedsCheck = true
+      pulseAlertStore.applyConfiguration(snapshot.preferences.pulseAlertConfiguration)
     }
     if accountChanged {
       snoozeScheduleDirty = true
@@ -342,6 +345,7 @@ import UserNotifications
        log: EventLog = .shared, urlSession: URLSession = .shared,
        remindersStore: RemindersStore? = nil,
        mailSource: MailSourceProtocol = AppleMailScriptSource(),
+       pulseAlertStore: PulseAlertStore? = nil,
        userDefaults: UserDefaults = .standard) {
     let box = WeakStoreBox()
     self.disk = disk
@@ -349,6 +353,12 @@ import UserNotifications
     self.log = log
     self.urlSession = urlSession
     self.remindersStore = remindersStore ?? RemindersStore(defaults: userDefaults)
+    self.pulseAlertStore = pulseAlertStore ?? PulseAlertStore(
+      persistence: PulseAlertPersistence(directory: disk.directory),
+      onLog: { level, event, detail in
+        box.store?.log.write(level, event, detail)
+      }
+    )
     self.mailStore = MailStore(
       persistence: MailPersistence(directory: disk.directory),
       source: mailSource,
@@ -379,15 +389,30 @@ import UserNotifications
     self.mailStore.onMailHealthChanged = { [weak self] _, _ in
       self?.syncMailHealthState()
     }
+    self.pulseAlertStore.onNewNotchAlert = { [weak self] record in
+      guard let self else { return }
+      self.markAttentionArrived()
+      if !self.isQuiet {
+        if self.preferences.autoExpand {
+          self.onAttention?()
+        }
+        self.notifyPulseAlert(record)
+      }
+    }
     self.remindersStore.wechatDeepLinkHandler = { [weak self] accountID, groupID, recordID in
       self?.openWeChatDeepLink(accountID: accountID, groupID: groupID, recordID: recordID)
+    }
+    self.remindersStore.pulseDeepLinkHandler = { [weak self] alertID in
+      self?.openPulseDeepLink(alertID: alertID)
     }
     self.remindersStore.onRemindersCatalogOrItemsChanged = { [weak self] in
       guard let self else { return }
       self.mailStore.reconcileWithReminders(self.remindersStore)
+      self.pulseAlertStore.reconcileWithReminders(self.remindersStore)
     }
     if self.remindersStore.hasLoadedRemindersAtLeastOnce {
       self.mailStore.reconcileWithReminders(self.remindersStore)
+      self.pulseAlertStore.reconcileWithReminders(self.remindersStore)
     }
     do { snapshot = try disk.load() } catch {
       persistenceHealthy = false
@@ -402,6 +427,7 @@ import UserNotifications
       snapshot.discardExcludedProcessing(admission: messageAdmission)
       save()
     }
+    self.pulseAlertStore.applyConfiguration(snapshot.preferences.pulseAlertConfiguration)
     syncUpstreamConfigState()
     log.write("信息", "应用启动", "本地语义筛选：\(semantic.available ? "可用":"不可用，使用称呼及关键词筛选")")
   }
@@ -653,6 +679,17 @@ import UserNotifications
     content.userInfo = ["attentionID": item.id]
     UNUserNotificationCenter.current().add(
       UNNotificationRequest(identifier: item.id, content: content, trigger: nil)
+    ) { _ in }
+  }
+
+  func notifyPulseAlert(_ record: PulseAlertRecord) {
+    guard preferences.notifications, !isQuiet else { return }
+    let content = UNMutableNotificationContent()
+    content.title = "系统机能异常 · 群岛"
+    content.body = record.title
+    content.userInfo = ["pulseAlertID": record.id]
+    UNUserNotificationCenter.current().add(
+      UNNotificationRequest(identifier: "pulse.\(record.id)", content: content, trigger: nil)
     ) { _ in }
   }
 

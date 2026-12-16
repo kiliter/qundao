@@ -134,4 +134,58 @@ final class MenuPlaceholderWidthTests: XCTestCase {
     XCTAssertTrue(NotchPlaceholderGeometry.shouldApply(current: 300, target: 302))
     XCTAssertTrue(NotchPlaceholderGeometry.shouldApply(current: 300, target: 297))
   }
+
+  func testPhysicalNotchBuiltInScreenStaysWithinRightAuxiliaryArea() {
+    // MacBook Pro 14" 内置屏：1512x982，midX = 756，物理刘海右边缘 848.5（安全左边界 856.5），
+    // 软件刘海宽 380 -> 避让区间 [560, 952]（右翼伸出至 952），系统 NSStatusBarWindow 外框附加 16pt
+    let target = NotchPlaceholderTarget(
+      displayID: 1,
+      screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+      hasNotch: true,
+      notchWidth: 380,
+      padding: 6,
+      physicalNotchRightX: 848.5)
+
+    // 占位位于软件刘海右翼外侧：rightEdge = 980 -> 窗口宽 floor(980 - 856.5) = 123，扣除 chromePadding 16 -> length = 107
+    let alignedSnapshot = StatusItemScreenSnapshot(
+      itemFrame: CGRect(x: 928, y: 950, width: 52, height: 32),
+      windowDisplayID: 1,
+      windowScreenFrame: target.screenFrame,
+      windowScreenHasNotch: true,
+      isVisible: true,
+      chromePadding: 16)
+    let aligned = NotchPlaceholderGeometry.resolve(target: target, snapshot: alignedSnapshot)
+    XCTAssertEqual(aligned.width, 107)
+    XCTAssertEqual(aligned.state, .aligned)
+    XCTAssertFalse(aligned.keepPrevious)
+
+    // 右侧图标已伸进软件刘海右翼下方（920 < 952），但仍在物理刘海右侧：窗口宽 floor(920 - 856.5) = 63，扣 16 -> length = 47
+    let overlapSnapshot = StatusItemScreenSnapshot(
+      itemFrame: CGRect(x: 868, y: 950, width: 52, height: 32),
+      windowDisplayID: 1,
+      windowScreenFrame: target.screenFrame,
+      windowScreenHasNotch: true,
+      isVisible: true,
+      chromePadding: 16)
+    let overlap = NotchPlaceholderGeometry.resolve(target: target, snapshot: overlapSnapshot)
+    XCTAssertEqual(overlap.width, 47)
+    XCTAssertEqual(overlap.state, .rightOverlap)
+
+    // 被挤到紧贴物理刘海右边缘（<= 856.5）：缩回最小宽度且报告 rightOverlap
+    let pinchedSnapshot = StatusItemScreenSnapshot(
+      itemFrame: CGRect(x: 816, y: 950, width: 40, height: 32),
+      windowDisplayID: 1,
+      windowScreenFrame: target.screenFrame,
+      windowScreenHasNotch: true,
+      isVisible: true,
+      chromePadding: 16)
+    let pinched = NotchPlaceholderGeometry.resolve(target: target, snapshot: pinchedSnapshot)
+    XCTAssertEqual(pinched.width, NotchPlaceholderGeometry.minWidth)
+    XCTAssertEqual(pinched.state, .rightOverlap)
+
+    // 无快照时的初始 fallback 先用 minWidth 轻量采样真实右边缘，避免启动瞬间撞上物理刘海导致坐标失真
+    let idle = NotchPlaceholderGeometry.resolve(target: target, snapshot: nil)
+    XCTAssertEqual(idle.width, NotchPlaceholderGeometry.minWidth)
+    XCTAssertEqual(idle.state, .idle)
+  }
 }

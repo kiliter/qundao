@@ -100,10 +100,95 @@ struct P5SectionTitle: View {
   let text: String
   init(_ text: String) { self.text = text }
   var body: some View {
-    Text(text).font(P5.heavy(14)).foregroundStyle(.white)
-      .padding(.horizontal, 10).padding(.vertical, 6)
+    Text(text).font(P5.heavy(13.5)).foregroundStyle(.white)
+      .padding(.horizontal, 10).padding(.vertical, 5.5)
       .background(P5.ink, in: P5Slant(slant: 0.04))
       .accessibilityAddTraits(.isHeader)
+  }
+}
+
+/// 偏好设置分组底框：浅暖纸色底 + 1pt 细线描边，将同组设置行整齐收纳。
+struct P5SettingsGroup<Content: View>: View {
+  @ViewBuilder var content: Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      content
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(P5.fieldPaper)
+    .overlay(Rectangle().stroke(P5.line, lineWidth: 1))
+  }
+}
+
+/// 组内细分割线（带左侧内缩，保持阅读节奏清晰）。
+struct P5SettingsDivider: View {
+  var inset: CGFloat = 14
+  var body: some View {
+    Rectangle()
+      .fill(P5.line)
+      .frame(height: 1)
+      .padding(.horizontal, inset)
+  }
+}
+
+/// 标准左右对齐开关行：左侧标题与说明，右侧固定对齐 Switch 开关。
+struct P5SettingsToggleRow: View {
+  let title: String
+  var subtitle: String? = nil
+  @Binding var isOn: Bool
+  var disabled: Bool = false
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 14) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title)
+          .font(.system(size: 12.5, weight: .bold))
+          .foregroundStyle(disabled ? P5.secondary : P5.ink)
+        if let subtitle, !subtitle.isEmpty {
+          Text(subtitle)
+            .font(.system(size: 11))
+            .foregroundStyle(P5.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer(minLength: 8)
+      Toggle("", isOn: $isOn)
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .disabled(disabled)
+        .accessibilityLabel(title)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10.5)
+  }
+}
+
+/// 标准左右对齐自定义控件行：左侧标题与说明，右侧放置紧凑选择器或按钮。
+struct P5SettingsControlRow<Accessory: View>: View {
+  let title: String
+  var subtitle: String? = nil
+  @ViewBuilder var accessory: Accessory
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 14) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title)
+          .font(.system(size: 12.5, weight: .bold))
+          .foregroundStyle(P5.ink)
+        if let subtitle, !subtitle.isEmpty {
+          Text(subtitle)
+            .font(.system(size: 11))
+            .foregroundStyle(P5.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer(minLength: 8)
+      accessory
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10.5)
   }
 }
 
@@ -476,7 +561,7 @@ struct P5SettingsColumns: Layout {
       for (column, index) in row.indices.enumerated() where index < subviews.count {
         subviews[index].place(
           at: CGPoint(x: bounds.minX + CGFloat(column) * (m.columnWidth + spacing), y: y),
-          proposal: ProposedViewSize(width: m.columnWidth, height: row.height)
+          proposal: ProposedViewSize(width: m.columnWidth, height: nil)
         )
       }
       y += row.height + spacing

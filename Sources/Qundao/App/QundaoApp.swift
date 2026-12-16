@@ -212,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if store.running {
           store.start()
         }
+        store.pulseAlertStore.handleSystemWake()
         await store.refreshGroupStates()
         await store.remindersStore.refreshIncompleteBadgeIfAuthorized()
       }
@@ -226,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
       await store.remindersStore.refreshIncompleteBadgeIfAuthorized()
       await store.loadCredentials()
       store.mailStore.startRealtimePolling()
+      store.pulseAlertStore.startBackgroundMonitoring()
       if !store.alphaToken.isEmpty { await store.connect() }
       if store.preferences.autoStart, store.configured { store.start() }
     }
@@ -377,6 +379,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
     watchBridge?.stop()
     watchBridge = nil
+    AppStore.shared.pulseAlertStore.stopBackgroundMonitoring()
+    AppStore.shared.mailStore.stopRealtimePolling()
     AppStore.shared.stopGroupStateRefresh()
     AppStore.shared.stop()
     AppStore.shared.saveNow()
@@ -389,8 +393,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
-    let id = response.notification.request.content.userInfo["attentionID"] as? String
+    let userInfo = response.notification.request.content.userInfo
+    let id = userInfo["attentionID"] as? String
+    let pulseAlertID = userInfo["pulseAlertID"] as? String
     Task { @MainActor in
+      if let pulseAlertID, !pulseAlertID.isEmpty {
+        AppStore.shared.openPulseDeepLink(alertID: pulseAlertID)
+        completionHandler()
+        return
+      }
       if let item = NotificationRouting.attention(
         id: id,
         records: AppStore.shared.snapshot.attentions,

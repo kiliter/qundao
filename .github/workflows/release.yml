@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "可选发布标签（例如 v0.6.0；留空则仅构建上传 Actions 产物）"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build & Package macOS Release
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Xcode toolchain
+        run: |
+          set -euo pipefail
+          if ! swift --version | grep -qE "Swift version (6\.|5\.10)"; then
+            LATEST_XCODE="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -n "$LATEST_XCODE" ]]; then
+              sudo xcode-select -s "$LATEST_XCODE"
+            fi
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run automated test suite
+        run: |
+          swift test --scratch-path .build
+
+      - name: Build and sign app bundle
+        id: meta
+        run: |
+          set -euo pipefail
+          RAW_TAG=""
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            RAW_TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
+            RAW_TAG="${{ github.event.inputs.tag }}"
+          fi
+
+          if [[ -n "$RAW_TAG" ]]; then
+            APP_VERSION="${RAW_TAG#v}"
+          else
+            APP_VERSION="0.6.0"
+          fi
+
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+          QUNDAO_VERSION="$APP_VERSION" \
+          QUNDAO_BUILD_NUMBER="${GITHUB_RUN_NUMBER}" \
+          QUNDAO_SIGNING_IDENTITY="-" \
+          ./script/build_and_run.sh --build-only
+
+          test -x "dist/群岛.app/Contents/MacOS/Qundao"
+          /usr/bin/plutil -lint "dist/群岛.app/Contents/Info.plist"
+          /usr/bin/codesign --verify --deep --strict "dist/群岛.app"
+
+      - name: Package DMG, ZIP, and SHA256 checksums
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          ARCH="$(uname -m)"
+          ZIP_NAME="Qundao-v${VERSION}-macos-${ARCH}.zip"
+          DMG_NAME="Qundao-v${VERSION}-macos-${ARCH}.dmg"
+
+          rm -rf release-assets dmg-staging
+          mkdir -p release-assets dmg-staging
+
+          # 1. ZIP 归档（保留资源分支、可执行权限与中文 .app 包名）
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent "dist/群岛.app" "release-assets/${ZIP_NAME}"
+
+          # 2. DMG 磁盘映像（附带 /Applications 拖拽安装快捷方式）
+          /usr/bin/ditto "dist/群岛.app" "dmg-staging/群岛.app"
+          ln -s /Applications "dmg-staging/Applications"
+          /usr/bin/hdiutil create \
+            -volname "群岛 ${VERSION}" \
+            -srcfolder "dmg-staging" \
+            -ov \
+            -format UDZO \
+            "release-assets/${DMG_NAME}"
+          rm -rf dmg-staging
+
+          # 3. SHA-256 校验文件
+          (
+            cd release-assets
+            shasum -a 256 "${DMG_NAME}" "${ZIP_NAME}" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+            ls -lh
+          )
+
+      - name: Upload Actions build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qundao-v${{ steps.meta.outputs.version }}-macos
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish assets to GitHub Release
+        if: steps.meta.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --verify-tag \
+              --title "群岛 ${RELEASE_TAG}" \
+              --generate-notes
+          fi

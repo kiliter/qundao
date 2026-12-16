@@ -11,6 +11,7 @@ struct MailSettingsSheet: View {
   @State private var promptDraft: String = ""
   @State private var promptLoaded: Bool = false
   @State private var saveNotice: String = ""
+  @State private var showMarkdownPromptSheet: Bool = false
 
   private var knownAccounts: [String] {
     var seen = Set<String>()
@@ -255,49 +256,85 @@ struct MailSettingsSheet: View {
   }
 
   private var promptEditorCard: some View {
-    P5PaperCard {
-      HStack {
+    let defaultTrimmed = MailAnalyzerClient.defaultSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let currentTrimmed = promptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isCustomized = !currentTrimmed.isEmpty && currentTrimmed != defaultTrimmed
+    let lineCount = max(1, promptDraft.components(separatedBy: "\n").count)
+    let previewLines = promptDraft
+      .components(separatedBy: .newlines)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+      .prefix(3)
+      .joined(separator: "\n")
+
+    return P5PaperCard {
+      HStack(spacing: 8) {
         P5SectionTitle("邮件纯内容摘要与待办提炼提示词")
-        Spacer()
-        Button("恢复默认") {
-          promptDraft = MailAnalyzerClient.defaultSystemPrompt
-          mailStore.customSystemPrompt = ""
-          saveNotice = "已恢复默认邮件内容摘要提示词。"
+        if isCustomized {
+          Text("已自定义 · \(lineCount) 行")
+            .font(.system(size: 10, weight: .heavy).monospacedDigit())
+            .foregroundStyle(P5.okStrong)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(P5.memoGreenSoft)
+        } else {
+          Text("内置默认 · \(lineCount) 行")
+            .font(.system(size: 10, weight: .bold).monospacedDigit())
+            .foregroundStyle(P5.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(P5.fieldPaper)
+            .overlay(Rectangle().stroke(P5.line, lineWidth: 1))
         }
-        .buttonStyle(P5ButtonStyle(kind: .secondary, compact: true))
-        .disabled(
-          promptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            == MailAnalyzerClient.defaultSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            && mailStore.customSystemPrompt.isEmpty
-        )
+        Spacer()
       }
 
       Text("复用「连接与模型」中的 OpenAI Responses 模型配置。LLM 仅提炼纯内容摘要与可执行待办草案（不做任何邮件类别划分），邮件正文始终作为不可信文本隔离处理。")
         .font(.caption)
         .foregroundStyle(P5.secondary)
 
-      TextEditor(text: $promptDraft)
-        .font(.system(size: 12))
-        .scrollContentBackground(.hidden)
-        .padding(8)
-        .frame(minHeight: 130, maxHeight: 170)
-        .background(.white)
-        .overlay(Rectangle().stroke(P5.ink.opacity(0.32), lineWidth: 1))
+      Button {
+        showMarkdownPromptSheet = true
+      } label: {
+        HStack(alignment: .top, spacing: 8) {
+          Rectangle()
+            .fill(isCustomized ? P5.red : P5.ink.opacity(0.35))
+            .frame(width: 3)
+          Text(previewLines.isEmpty ? "（使用内置默认提示词）" : previewLines)
+            .font(.system(size: 11.2, design: .monospaced))
+            .foregroundStyle(P5.ink.opacity(0.84))
+            .lineLimit(3)
+            .multilineTextAlignment(.leading)
+            .lineSpacing(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .background(P5.fieldPaper)
+        .overlay(Rectangle().stroke(P5.line, lineWidth: 1))
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
 
-      HStack(spacing: 12) {
-        Button("保存") {
-          let trimmed = promptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-          let defaultTrimmed = MailAnalyzerClient.defaultSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-          if trimmed.isEmpty || trimmed == defaultTrimmed {
-            mailStore.customSystemPrompt = ""
-            promptDraft = MailAnalyzerClient.defaultSystemPrompt
-            saveNotice = "已保存（使用内置默认提示词）。"
-          } else {
-            mailStore.customSystemPrompt = trimmed
-            saveNotice = "邮件内容摘要系统提示词已保存。"
+      HStack(spacing: 10) {
+        Button {
+          showMarkdownPromptSheet = true
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "square.and.pencil")
+              .font(.system(size: 11, weight: .bold))
+            Text("打开 Markdown 编辑器")
           }
         }
-        .buttonStyle(P5ButtonStyle(kind: .primary))
+        .buttonStyle(P5ButtonStyle(kind: .secondary, compact: true))
+
+        if isCustomized || !mailStore.customSystemPrompt.isEmpty {
+          Button("恢复默认") {
+            promptDraft = MailAnalyzerClient.defaultSystemPrompt
+            mailStore.customSystemPrompt = ""
+            saveNotice = "已恢复默认邮件内容摘要提示词。"
+          }
+          .buttonStyle(P5ButtonStyle(kind: .quiet, compact: true))
+        }
 
         if !saveNotice.isEmpty {
           Text(saveNotice)
@@ -305,6 +342,29 @@ struct MailSettingsSheet: View {
             .foregroundStyle(P5.secondary)
         }
         Spacer()
+      }
+    }
+    .sheet(isPresented: $showMarkdownPromptSheet) {
+      P5MarkdownPromptEditorSheet(
+        title: "邮件纯内容摘要与待办提炼",
+        subtitle: "控制邮件摘要重点与待办提取口径；JSON 输出结构与不可信正文隔离边界由程序自动保留。",
+        initialText: promptDraft,
+        defaultPrompt: MailAnalyzerClient.defaultSystemPrompt,
+        savedPrompt: effectiveSavedPrompt
+      ) { updated in
+        if updated.utf8.count > ModelPrompts.maximumBytes {
+          throw AppFailure.message("邮件摘要系统提示词不能超过 \(ModelPrompts.maximumBytes) 个 UTF-8 字节，请缩短后保存")
+        }
+        let trimmed = updated.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == defaultTrimmed {
+          mailStore.customSystemPrompt = ""
+          promptDraft = MailAnalyzerClient.defaultSystemPrompt
+          saveNotice = "已保存（使用内置默认提示词）。"
+        } else {
+          mailStore.customSystemPrompt = trimmed
+          promptDraft = trimmed
+          saveNotice = "邮件内容摘要系统提示词已保存。"
+        }
       }
     }
   }
