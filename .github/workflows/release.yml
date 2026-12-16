@@ -38,7 +38,7 @@ jobs:
 
       - name: Run automated test suite
         run: |
-          swift test --scratch-path .build -Xswiftc -solver-expression-time-threshold=60
+          swift test --scratch-path .build
 
       - name: Build and sign app bundle
         id: meta
