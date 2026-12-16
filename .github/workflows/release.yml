@@ -16,8 +16,8 @@ permissions:
 
 jobs:
   build-macos:
-    name: Build & Package macOS Release
-    runs-on: macos-15
+    name: Build & Package macOS Universal Release
+    runs-on: macos-15-intel
     timeout-minutes: 30
 
     steps:
@@ -62,10 +62,12 @@ jobs:
 
           QUNDAO_VERSION="$APP_VERSION" \
           QUNDAO_BUILD_NUMBER="${GITHUB_RUN_NUMBER}" \
+          QUNDAO_BUILD_ARCHS="arm64 x86_64" \
           QUNDAO_SIGNING_IDENTITY="-" \
           ./script/build_and_run.sh --build-only
 
           test -x "dist/群岛.app/Contents/MacOS/Qundao"
+          /usr/bin/lipo -info "dist/群岛.app/Contents/MacOS/Qundao"
           /usr/bin/plutil -lint "dist/群岛.app/Contents/Info.plist"
           /usr/bin/codesign --verify --deep --strict "dist/群岛.app"
 
@@ -73,9 +75,8 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.meta.outputs.version }}"
-          ARCH="$(uname -m)"
-          ZIP_NAME="Qundao-v${VERSION}-macos-${ARCH}.zip"
-          DMG_NAME="Qundao-v${VERSION}-macos-${ARCH}.dmg"
+          ZIP_NAME="Qundao-v${VERSION}-macos-universal.zip"
+          DMG_NAME="Qundao-v${VERSION}-macos-universal.dmg"
 
           rm -rf release-assets dmg-staging
           mkdir -p release-assets dmg-staging

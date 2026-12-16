@@ -18,11 +18,17 @@ APP_BUILD="${QUNDAO_BUILD_NUMBER:-9}"
 # 安装包默认用 Release（开启编译优化，SwiftUI 渲染明显更快）；--debug 才用 Debug 以便 lldb 调试。
 CONFIG="release"
 if [[ "$MODE" == "--debug" ]]; then CONFIG="debug"; fi
-swift build -c "$CONFIG" --scratch-path .build
-if [[ -x "$ROOT_DIR/.build/$CONFIG/$APP_NAME" ]]; then
+ARCH_FLAGS=()
+if [[ -n "${QUNDAO_BUILD_ARCHS:-}" ]]; then
+  for arch_item in ${QUNDAO_BUILD_ARCHS}; do
+    ARCH_FLAGS+=(--arch "$arch_item")
+  done
+fi
+swift build -c "$CONFIG" --scratch-path .build "${ARCH_FLAGS[@]}"
+if [[ ${#ARCH_FLAGS[@]} -eq 0 && -x "$ROOT_DIR/.build/$CONFIG/$APP_NAME" ]]; then
   BIN_PATH="$ROOT_DIR/.build/$CONFIG/$APP_NAME"
 else
-  BUILD_DIR="$(swift build -c "$CONFIG" --scratch-path .build --show-bin-path)"
+  BUILD_DIR="$(swift build -c "$CONFIG" --scratch-path .build "${ARCH_FLAGS[@]}" --show-bin-path)"
   BIN_PATH="$BUILD_DIR/$APP_NAME"
 fi
 rm -rf "$APP_BUNDLE"
