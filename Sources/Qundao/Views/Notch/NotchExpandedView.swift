@@ -1893,191 +1893,239 @@ private struct NotchThreadRow: View {
     let older = max(0, thread.entries.count - 1)
     let shown = unfolded ? thread.entries : [latest]
     let inverted = hovering && !leaving
+    let accessibilitySummary = "\(latest.groupName)，\(thread.pendingCount) 条待关注"
+    let memoActionTitle = linkedMemo == nil ? "加入备忘" : "查看已入备忘"
 
-    return VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 9) {
-        NotchAvatar(name: latest.groupName, hot: inverted)
-        Text(latest.groupName).font(P5.heavy(13.5)).lineLimit(1)
-        if thread.pendingCount > 1 {
-          Text("×\(thread.pendingCount)")
-            .font(P5.numeral(11))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(P5.red, in: P5Slant(slant: 0.16))
-        }
-        NotchGroupUpdatingIndicator(groupID: thread.id)
-        Spacer(minLength: 4)
-        ZStack(alignment: .trailing) {
-          HStack(spacing: 5) {
-            if linkedMemo != nil {
-              Text("已备忘")
-                .font(.system(size: 9, weight: .heavy))
-                .foregroundStyle(Color(red: 0.114, green: 0.514, blue: 0.282))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(Color(red: 0.902, green: 0.957, blue: 0.925))
-            }
-            Text(latest.date, format: .dateTime.hour().minute())
-              .font(P5.numeral(11))
-              .foregroundStyle(inverted ? Color(white: 0.6) : Color(white: 0.4))
-          }
-          .opacity(inverted ? 0 : 1)
-
-          HStack(spacing: 5) {
-            Button {
-              if let linkedMemo {
-                store.inspectReminder(linkedMemo.id)
-                AppDelegate.shared?.showMain()
-                NotchController.shared?.collapse()
-              } else {
-                Task { await store.addWeChatMemo(latestSeed) }
-              }
-            } label: {
-              Text(linkedMemo != nil ? "✓已备忘" : (isAddingMemo ? "备忘中" : "＋备忘"))
-                .font(P5.heavy(10.5))
-                .foregroundStyle(linkedMemo != nil ? Color(red: 0.153, green: 0.788, blue: 0.373) : Color.black)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(linkedMemo != nil ? Color(white: 0.14) : Color.white, in: P5Slant(slant: 0.10))
-                .overlay(
-                  P5Slant(slant: 0.10)
-                    .stroke(linkedMemo != nil ? Color(red: 0.153, green: 0.788, blue: 0.373) : Color.white, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(isAddingMemo)
-            .help(linkedMemo != nil ? "在待办事项中查看该备忘并设置提醒时间" : "将本群最新待关注内容加入系统提醒事项备忘（不改变已阅状态）")
-
-            Button(action: markRead) {
-              Text("本群已阅")
-                .font(P5.heavy(11))
-                .kerning(1)
-                .foregroundStyle(.white)
-                .padding(.leading, 11)
-                .padding(.trailing, 14)
-                .frame(height: 22)
-                .background(P5.red, in: P5Chevron(first: false))
-            }
-            .buttonStyle(.plain)
-            .help("本群已阅，不改变微信未读")
-            .accessibilityLabel("本群已阅")
-          }
-          .opacity(inverted ? 1 : 0)
-          .offset(x: inverted ? 0 : 8)
-          .allowsHitTesting(inverted)
-        }
-        .frame(height: 24)
-      }
-      .frame(height: 28)
-
-      VStack(alignment: .leading, spacing: 7) {
-        ForEach(Array(shown.enumerated()), id: \.element.id) { offset, entry in
-          entryView(entry, offset: offset, inverted: inverted)
-        }
-        if older > 0 {
-          Button {
-            withAnimation(reduceMotion ? nil : P5.snap) { unfolded.toggle() }
-          } label: {
-            HStack(spacing: 4) {
-              Image(systemName: unfolded ? "arrowtriangle.up.fill" : "arrowtriangle.right.fill")
-                .font(.system(size: 7))
-              Text(unfolded ? "收起较早摘要" : "还有 \(older) 条较早摘要")
-            }
-            .font(P5.heavy(10.5))
-            .foregroundStyle(P5.red)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-        }
-      }
+    let cardVisual = VStack(alignment: .leading, spacing: 8) {
+      rowHeaderBar(
+        latest: latest,
+        linkedMemo: linkedMemo,
+        isAddingMemo: isAddingMemo,
+        latestSeed: latestSeed,
+        inverted: inverted
+      )
+      rowEntriesSection(shown: shown, older: older, inverted: inverted)
     }
     .foregroundStyle(inverted ? .white : P5.ink)
-    .padding(.leading, 18).padding(.trailing, 16).padding(.vertical, 12)
+    .padding(.leading, 18)
+    .padding(.trailing, 16)
+    .padding(.vertical, 12)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background {
-      ZStack {
-        // 红色错位阴影；悬停时加大并多一层白边。
-        P5CardShape().fill(.white).offset(x: -3, y: -3).opacity(inverted ? 1 : 0)
-        P5CardShape().fill(P5.red).offset(x: inverted ? 7 : 5, y: inverted ? 7 : 5)
-        P5CardShape().fill(inverted ? Color.black : P5.paper)
-        NotchGroupUpdatingSweepOverlay(groupID: thread.id)
+    .background { rowCardBackdrop(inverted: inverted) }
+    .overlay { rowReadStampOverlay }
+    .mask { rowSwipeMask }
+    .offset(x: inverted ? -4 : 0)
+
+    return cardVisual
+      .contentShape(Rectangle())
+      .onTapGesture(perform: open)
+      .onHover { hovering = $0 }
+      .contextMenu {
+        rowContextMenuContent(
+          latest: latest,
+          linkedMemo: linkedMemo,
+          inferredDue: inferredDue,
+          latestSeed: latestSeed
+        )
       }
-      .rotationEffect(.degrees(index.isMultiple(of: 2) ? -0.5 : 0.6))
-    }
-    .overlay {
-      Text("已阅")
-        .font(P5.heavy(22))
-        .foregroundStyle(P5.red)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .overlay(Rectangle().stroke(P5.red, lineWidth: 3))
-        .rotationEffect(.degrees(-12))
-        .scaleEffect(leaving ? 1 : 2)
-        .opacity(leaving ? 1 : 0)
-        .allowsHitTesting(false)
-    }
-    .mask {
-      // 斜切移除：遮罩从左向右收走。
-      GeometryReader { proxy in
-        Rectangle()
-          .offset(x: leaving ? proxy.size.width + 40 : 0)
-          .animation(reduceMotion ? nil : .timingCurve(0.7, 0, 0.2, 1, duration: 0.3).delay(0.22), value: leaving)
+      .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.4), value: hovering)
+      .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.5), value: leaving)
+      .accessibilityElement(children: .contain)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityLabel(accessibilitySummary)
+      .accessibilityHint("在主窗口打开本群")
+      .accessibilityAction { open() }
+      .accessibilityAction(named: memoActionTitle) {
+        activateOrAddMemo(linkedMemo: linkedMemo, latestSeed: latestSeed)
       }
-      .padding(-10)
+      .accessibilityAction(named: "本群已阅") { markRead() }
+  }
+
+  private func activateOrAddMemo(linkedMemo: ReminderItem?, latestSeed: AppStore.WeChatMemoSeed) {
+    if let linkedMemo {
+      store.inspectReminder(linkedMemo.id)
+      AppDelegate.shared?.showMain()
+      NotchController.shared?.collapse()
+    } else {
+      Task { await store.addWeChatMemo(latestSeed) }
     }
-    .offset(x: hovering && !leaving ? -4 : 0)
-    .contentShape(Rectangle())
-    .onTapGesture(perform: open)
-    .onHover { hovering = $0 }
-    .contextMenu {
-      if let linkedMemo {
-        Button("✓ 在待办事项中查看已关联备忘") {
-          store.inspectReminder(linkedMemo.id)
-          AppDelegate.shared?.showMain()
-          NotchController.shared?.collapse()
-        }
-        NotchReminderRescheduleMenu(title: "快速改期此备忘") { preset in
-          Task { await store.remindersStore.applyDuePreset(preset, to: linkedMemo.id) }
-        }
-      } else {
-        if let inferredDue, inferredDue.isMoreSpecificThanToday() {
-          Button("＋ 加入备忘（\(inferredDue.smartBadgeLabel())）") {
-            Task { await store.addWeChatMemo(latestSeed) }
+  }
+
+  private func rowHeaderBar(
+    latest: AttentionEntry,
+    linkedMemo: ReminderItem?,
+    isAddingMemo: Bool,
+    latestSeed: AppStore.WeChatMemoSeed,
+    inverted: Bool
+  ) -> some View {
+    let hasMemo = linkedMemo != nil
+    let memoGreen = Color(red: 0.153, green: 0.788, blue: 0.373)
+
+    return HStack(spacing: 9) {
+      NotchAvatar(name: latest.groupName, hot: inverted)
+      Text(latest.groupName).font(P5.heavy(13.5)).lineLimit(1)
+      if thread.pendingCount > 1 {
+        Text("×\(thread.pendingCount)")
+          .font(P5.numeral(11))
+          .foregroundStyle(.white)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 2.5)
+          .background(P5.red, in: P5Slant(slant: 0.16))
+      }
+      NotchGroupUpdatingIndicator(groupID: thread.id)
+      Spacer(minLength: 4)
+
+      ZStack(alignment: .trailing) {
+        HStack(spacing: 5) {
+          if hasMemo {
+            Text("已备忘")
+              .font(.system(size: 9, weight: .heavy))
+              .foregroundStyle(Color(red: 0.114, green: 0.514, blue: 0.282))
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1.5)
+              .background(Color(red: 0.902, green: 0.957, blue: 0.925))
           }
-        } else {
-          Button("＋ 加入今日备忘（默认今天）") {
-            Task { await store.addWeChatMemo(latestSeed) }
+          Text(latest.date, format: .dateTime.hour().minute())
+            .font(P5.numeral(11))
+            .foregroundStyle(inverted ? Color(white: 0.6) : Color(white: 0.4))
+        }
+        .opacity(inverted ? 0 : 1)
+
+        HStack(spacing: 5) {
+          Button {
+            activateOrAddMemo(linkedMemo: linkedMemo, latestSeed: latestSeed)
+          } label: {
+            Text(hasMemo ? "✓已备忘" : (isAddingMemo ? "备忘中" : "＋备忘"))
+              .font(P5.heavy(10.5))
+              .foregroundStyle(hasMemo ? memoGreen : Color.black)
+              .padding(.horizontal, 8)
+              .frame(height: 22)
+              .background(hasMemo ? Color(white: 0.14) : Color.white, in: P5Slant(slant: 0.10))
+              .overlay(
+                P5Slant(slant: 0.10)
+                  .stroke(hasMemo ? memoGreen : Color.white, lineWidth: 1)
+              )
           }
+          .buttonStyle(.plain)
+          .disabled(isAddingMemo)
+          .help(hasMemo ? "在待办事项中查看该备忘并设置提醒时间" : "将本群最新待关注内容加入系统提醒事项备忘（不改变已阅状态）")
+
+          Button(action: markRead) {
+            Text("本群已阅")
+              .font(P5.heavy(11))
+              .kerning(1)
+              .foregroundStyle(.white)
+              .padding(.leading, 11)
+              .padding(.trailing, 14)
+              .frame(height: 22)
+              .background(P5.red, in: P5Chevron(first: false))
+          }
+          .buttonStyle(.plain)
+          .help("本群已阅，不改变微信未读")
+          .accessibilityLabel("本群已阅")
         }
-        NotchScheduleCreateMenu(title: "指定时间加入备忘") { preset in
-          Task { await store.addWeChatMemo(latestSeed, duePreset: preset) }
-        }
+        .opacity(inverted ? 1 : 0)
+        .offset(x: inverted ? 0 : 8)
+        .allowsHitTesting(inverted)
       }
-      Divider()
-      Button("在主窗口「需要关注」中查看", action: open)
-      Button("本群已阅（仅更新本地状态）", action: markRead)
-      Button("复制最新摘要内容") {
-        P5Clipboard.copy(latest.preview)
+      .frame(height: 24)
+    }
+    .frame(height: 28)
+  }
+
+  private func rowEntriesSection(shown: [AttentionEntry], older: Int, inverted: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 7) {
+      ForEach(Array(shown.enumerated()), id: \.element.id) { offset, entry in
+        entryView(entry, offset: offset, inverted: inverted)
+      }
+      if older > 0 {
+        Button {
+          withAnimation(reduceMotion ? nil : P5.snap) { unfolded.toggle() }
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: unfolded ? "arrowtriangle.up.fill" : "arrowtriangle.right.fill")
+              .font(.system(size: 7))
+            Text(unfolded ? "收起较早摘要" : "还有 \(older) 条较早摘要")
+          }
+          .font(P5.heavy(10.5))
+          .foregroundStyle(P5.red)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
       }
     }
-    .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.4), value: hovering)
-    .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.5), value: leaving)
-    .accessibilityElement(children: .contain)
-    .accessibilityAddTraits(.isButton)
-    .accessibilityLabel("\(latest.groupName)，\(thread.pendingCount) 条待关注")
-    .accessibilityHint("在主窗口打开本群")
-    .accessibilityAction { open() }
-    .accessibilityAction(named: linkedMemo == nil ? "加入备忘" : "查看已入备忘") {
-      if let linkedMemo {
+  }
+
+  private func rowCardBackdrop(inverted: Bool) -> some View {
+    let shadowOffset: CGFloat = inverted ? 7 : 5
+    let angle: Double = index.isMultiple(of: 2) ? -0.5 : 0.6
+    return ZStack {
+      P5CardShape().fill(.white).offset(x: -3, y: -3).opacity(inverted ? 1 : 0)
+      P5CardShape().fill(P5.red).offset(x: shadowOffset, y: shadowOffset)
+      P5CardShape().fill(inverted ? Color.black : P5.paper)
+      NotchGroupUpdatingSweepOverlay(groupID: thread.id)
+    }
+    .rotationEffect(.degrees(angle))
+  }
+
+  private var rowReadStampOverlay: some View {
+    Text("已阅")
+      .font(P5.heavy(22))
+      .foregroundStyle(P5.red)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 4)
+      .overlay(Rectangle().stroke(P5.red, lineWidth: 3))
+      .rotationEffect(.degrees(-12))
+      .scaleEffect(leaving ? 1 : 2)
+      .opacity(leaving ? 1 : 0)
+      .allowsHitTesting(false)
+  }
+
+  private var rowSwipeMask: some View {
+    GeometryReader { proxy in
+      Rectangle()
+        .offset(x: leaving ? proxy.size.width + 40 : 0)
+        .animation(reduceMotion ? nil : .timingCurve(0.7, 0, 0.2, 1, duration: 0.3).delay(0.22), value: leaving)
+    }
+    .padding(-10)
+  }
+
+  @ViewBuilder
+  private func rowContextMenuContent(
+    latest: AttentionEntry,
+    linkedMemo: ReminderItem?,
+    inferredDue: InferredReminderDue?,
+    latestSeed: AppStore.WeChatMemoSeed
+  ) -> some View {
+    if let linkedMemo {
+      Button("✓ 在待办事项中查看已关联备忘") {
         store.inspectReminder(linkedMemo.id)
         AppDelegate.shared?.showMain()
         NotchController.shared?.collapse()
+      }
+      NotchReminderRescheduleMenu(title: "快速改期此备忘") { preset in
+        Task { await store.remindersStore.applyDuePreset(preset, to: linkedMemo.id) }
+      }
+    } else {
+      if let inferredDue, inferredDue.isMoreSpecificThanToday() {
+        Button("＋ 加入备忘（\(inferredDue.smartBadgeLabel())）") {
+          Task { await store.addWeChatMemo(latestSeed) }
+        }
       } else {
-        Task { await store.addWeChatMemo(latestSeed) }
+        Button("＋ 加入今日备忘（默认今天）") {
+          Task { await store.addWeChatMemo(latestSeed) }
+        }
+      }
+      NotchScheduleCreateMenu(title: "指定时间加入备忘") { preset in
+        Task { await store.addWeChatMemo(latestSeed, duePreset: preset) }
       }
     }
-    .accessibilityAction(named: "本群已阅") { markRead() }
+    Divider()
+    Button("在主窗口「需要关注」中查看", action: open)
+    Button("本群已阅（仅更新本地状态）", action: markRead)
+    Button("复制最新摘要内容") {
+      P5Clipboard.copy(latest.preview)
+    }
   }
 
   @ViewBuilder
